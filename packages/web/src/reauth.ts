@@ -1,6 +1,15 @@
 /**
- * A lapsed sign-in: noticed, said, and renewed by itself when leaving the page costs nothing. The
- * WORKS build only - production has no gate, and nothing here asks or says anything there.
+ * A lapsed sign-in: noticed, said, and - behind a closed gate - renewed by itself when leaving the page
+ * costs nothing. The ACW build only - production has no gate, and nothing here asks or says anything
+ * there.
+ *
+ * ## Open and closed
+ *
+ * The gate is open to everyone (GATE_MODE=open). It then turns nobody away: `/sw.js` is never a 401,
+ * updates arrive, the clock is never read, and so the app never goes to a sign-in by itself. What a
+ * lapse costs is UPLOAD and SYNC, and an owner who was signed in on this device is told, with SIGN IN.
+ * Someone who never signed in here has not lapsed and is told nothing (App, `signedOut`). The rest of
+ * this file is for the closed gate, which taking the setting away brings back.
  *
  * ## Why the app has to notice
  *
@@ -67,7 +76,7 @@ export async function probeGate(): Promise<GateProbe | null> {
 
 /** What App knows when it decides. Every field is state it already holds. */
 export interface ReauthFacts {
-    /** The WORKS build. */
+    /** The ACW build. */
     preview: boolean;
     /** The gate has refused this browser: its status said so, or a request here came back 401. */
     lapsed: boolean;

@@ -1,14 +1,18 @@
 // The owner gate — the whole-origin guard in front of a preview app.
 //
-// CANONICAL COPY. This file lives in tsunagi-m3/tools/owner-gate/server/ and is
-// copied, byte for byte, into each preview app as functions/_owner-gate/gate.ts.
-// The app's `gate:verify` script fails when its copy differs. Change it here,
-// run the tests here (node --test tools/owner-gate/test/), then copy it out.
+// CANONICAL COPY for the five M tools' preview apps. This file lives in
+// tsunagi-m3/tools/owner-gate/server/ and is copied, byte for byte, into each of
+// them as functions/_owner-gate/gate.ts. The app's `gate:verify` script fails when
+// its copy differs. Change it here, run the tests here
+// (node --test tools/owner-gate/test/), then copy it out. A Mainstay's app on the
+// M platform copies tsunagi-m-platform/gate/ instead: the same gate with a
+// `requiredScope` and an issuer. A rule changed here is changed there too.
 //
-// What it does, in one sentence: nothing on this origin is served to a browser
-// that m3 has not confirmed holds `owner_preview` — except the web app manifest
-// and its icons, which browsers fetch without cookies, and the gate's own
-// /_gate/* routes.
+// What it does, in one sentence: closed (the default), nothing on this origin is
+// served to a browser that m3 has not confirmed holds `owner_preview` — except the
+// web app manifest and its icons, which browsers fetch without cookies, and the
+// gate's own /_gate/* routes; open (GATE_MODE=open), everyone is let through, and
+// only those m3 confirms get an owner.
 //
 //   first visit ─→ 302 /_gate/start ─→ clock page (the device's clock checked,
 //        below) ─→ /_gate/start?t ─→ 302 m3 /api/access/authorize (state +
@@ -18,6 +22,20 @@
 //        cookie ─→ 302 back to where they were going
 //   every request ─→ POST m3 /api/access/introspect (≤60 s cache) ─→ next()
 //
+// ## Closed and open (GATE_MODE)
+//
+// The app's deployment sets GATE_MODE. Only the exact word `open` opens the gate;
+// absent, or anything else, it is closed — so taking the setting away closes it
+// exactly as it was. Open changes three things and nothing else:
+//   - no session, a lapsed one, one without the right, or m3 not answering:
+//     the request goes to the app with no owner on it (closed: start, 401 or 503);
+//   - a session that holds the right still gets its owner, as when closed;
+//   - the page at /_gate/denied says what signing in is for.
+// A handler that needs an owner answers 401 itself when there is none (`ownerOf`).
+// While m3 cannot be asked, an owner is let through without their owner too:
+// /_gate/status says `unknown` then, not `expired`. Other hosts, the missing
+// secret, an exception, the origin of writes and the caching are as when closed.
+//
 // ## The device's clock
 //
 // A browser works out a cookie's expiry from the device's own clock (Max-Age is
@@ -26,7 +44,7 @@
 // moment the clock is put right, and nothing the server sends can prevent it.
 // The car's head unit boots at 2006-12-18 every time and GPS can set it to
 // 2007-03-15; on 2026-10-29 every sign-in it held vanished that way, and its
-// WORKS builds went on running the cached build in silence. The owner does not
+// ACW builds went on running the cached build in silence. The owner does not
 // set that clock — the head unit does.
 //
 // So no cookie of this gate's is set or extended without the device's clock
@@ -42,9 +60,9 @@
 //
 // The rules it keeps, each for a reason written where it is kept:
 //   - non-canonical hosts (deployment hashes, branch aliases) answer 404;
-//   - a navigation without a session is sent to authorize; anything else gets
+//   - closed, a navigation without a session is sent to authorize; anything else gets
 //     401 JSON — never a login page a service worker could cache as the app;
-//   - m3 unreachable, rate-limited or erroring → 503, never "let it through";
+//   - closed, m3 unreachable, rate-limited or erroring → 503, never "let it through";
 //   - any exception → 503; passThroughOnException is never used, because Pages
 //     implements it by serving the asset;
 //   - state-changing /api/* requests must come from this origin;
@@ -75,6 +93,8 @@ export interface GateConfig {
 
 export interface GateEnv {
   M3_CLIENT_SECRET?: string;
+  /** `open` lets everyone through; absent, or anything else, the gate is closed. See "Closed and open" above. */
+  GATE_MODE?: string;
   /** Local development only: an account id the gate pretends is signed in. Ignored on any non-localhost host. */
   GATE_DEV_ACCOUNT?: string;
   /** Local development only: point at a local m3 (e.g. http://localhost:8790). Ignored off localhost. */
@@ -243,6 +263,7 @@ function page(
 // ── the gate ─────────────────────────────────────────────────────────────────
 
 type Session = { owner: GateOwner } | null | 'error';
+type GateMode = 'closed' | 'open';
 
 export function createGate(config: GateConfig, deps: GateDeps = {}) {
   const now = deps.now ?? (() => Date.now());
@@ -282,6 +303,7 @@ export function createGate(config: GateConfig, deps: GateDeps = {}) {
     const m3Server = (local && env.GATE_DEV_M3) || config.m3Server || 'https://tsunagi-m3.pages.dev';
     const callback = `${origin}/_gate/callback`;
     const path = url.pathname;
+    const mode: GateMode = env.GATE_MODE === 'open' ? 'open' : 'closed';
 
     // ── the gate's own routes ──────────────────────────────────────────────
     if (path === '/_gate/start') {
@@ -310,16 +332,16 @@ export function createGate(config: GateConfig, deps: GateDeps = {}) {
       for (const c of extend) res.headers.append('set-cookie', c);
       return res;
     }
-    if (path === '/_gate/denied') return denied(request);
+    if (path === '/_gate/denied') return denied(request, mode);
     if (path.startsWith('/_gate/')) return new Response('Not found', { status: 404, headers: NO_STORE });
 
     // ── what browsers fetch without cookies ────────────────────────────────
     if ((request.method === 'GET' || request.method === 'HEAD') && publicPaths.has(path)) return ctx.next();
 
-    // ── everything else needs a session ────────────────────────────────────
+    // ── everything else needs a session, unless the gate is open ───────────
     const s = await resolve(ctx, secret, local, m3Server);
-    if (s === 'error') return jsonRes({ error: 'unavailable' }, 503);
-    if (!s) {
+    if (s === 'error' && mode === 'closed') return jsonRes({ error: 'unavailable' }, 503);
+    if (!s && mode === 'closed') {
       // By way of /_gate/start, whose clock page every way in goes through.
       if (isNavigation(request)) return redirect(`/_gate/start?return=${encodeURIComponent(safeReturn(path + url.search))}`);
       return jsonRes({ error: 'unauthorized' }, 401);
@@ -332,7 +354,9 @@ export function createGate(config: GateConfig, deps: GateDeps = {}) {
       if (from !== origin) return jsonRes({ error: 'bad_origin' }, 403);
     }
 
-    ctx.data.owner = s.owner;
+    // Open, this may be no one: no owner is put on the request, and the app's own
+    // handlers refuse what needs one.
+    if (s && s !== 'error') ctx.data.owner = s.owner;
     const res = await ctx.next();
     const out = new Response(res.body, res);
     out.headers.set('cache-control', privateCaching(res, path));
@@ -590,26 +614,51 @@ export function createGate(config: GateConfig, deps: GateDeps = {}) {
     );
   }
 
-  function denied(request: Request): Response {
+  function denied(request: Request, mode: GateMode): Response {
+    // Open, the app itself is for everyone: this account was refused only what needs a sign-in.
+    if (mode === 'open') {
+      return page(
+        request,
+        403,
+        {
+          title: config.name,
+          body: [
+            'この ACW 版のアプリは、どなたでもお使いいただけます。<a href="/">このまま使う</a>',
+            'AI を使える機能は、MOROMI を仕込んだ方にお使いいただいています。',
+            '仕込んだ方は、<a href="https://m3.tsunagi.app/restore">この端末で使えるように</a>してから、<a href="/_gate/start?return=%2F">サインイン</a>してください。',
+            '<a href="https://m3.tsunagi.app/mesh">MOROMI について</a>',
+          ],
+        },
+        {
+          title: config.name,
+          body: [
+            'This ACW build is open to everyone. <a href="/">Go on using it</a>',
+            'The features that work with your AI are for those who have added MOROMI.',
+            'If you have added MOROMI, <a href="https://m3.tsunagi.app/restore?lang=en">set this device up</a> and then <a href="/_gate/start?return=%2F">sign in</a>.',
+            '<a href="https://m3.tsunagi.app/en/mesh">About MOROMI</a>',
+          ],
+        }
+      );
+    }
     return page(
       request,
       403,
       {
         title: config.name,
         body: [
-          'このワークス版は、MILE をご購入いただいた方と、施工をご依頼いただいたオーナーさんにお使いいただいています。',
-          'ご購入済みの方は、<a href="https://m3.tsunagi.app/restore">この端末で使えるように</a>してから開き直してください。',
+          'この ACW 版は、MOROMI を仕込んだ方と、施工をご依頼いただいたオーナーさんにお使いいただいています。',
+          '仕込んだ方は、<a href="https://m3.tsunagi.app/restore">この端末で使えるように</a>してから開き直してください。',
           `施工をご依頼いただいたオーナーさんは、<a href="${CONTACT_JA}">お問い合わせフォーム</a>からお申し出ください。確認できたら、この端末で開けるリンクをお送りします。`,
-          '<a href="https://m3.tsunagi.app/mesh">MILE について</a>',
+          '<a href="https://m3.tsunagi.app/mesh">MOROMI について</a>',
         ],
       },
       {
         title: config.name,
         body: [
-          'This WORKS build is for those who have bought MILE and for owners whose cars we have worked on.',
-          'If you have bought MILE, <a href="https://m3.tsunagi.app/restore?lang=en">set this device up</a> and open it again.',
+          'This ACW build is for those who have added MOROMI and for owners whose cars we have worked on.',
+          'If you have added MOROMI, <a href="https://m3.tsunagi.app/restore?lang=en">set this device up</a> and open it again.',
           `If we have worked on your car, <a href="${CONTACT_EN}">tell us through the contact form</a> and we will send you a link that opens it on this device.`,
-          '<a href="https://m3.tsunagi.app/en/mesh">About MILE</a>',
+          '<a href="https://m3.tsunagi.app/en/mesh">About MOROMI</a>',
         ],
       }
     );
@@ -617,7 +666,7 @@ export function createGate(config: GateConfig, deps: GateDeps = {}) {
 }
 
 // The enquiry form, opened on its MESH-access topic — where an owner whose car
-// was worked on, but who bought no MILE, asks for access. Copied from
+// was worked on, but who added no MOROMI, asks for access. Copied from
 // tsunagi-m3's data/contact.json (the apps cannot import it); the topic text has
 // to match the form's choice exactly for the prefill to take.
 const CONTACT_JA =

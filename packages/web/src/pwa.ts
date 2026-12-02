@@ -9,6 +9,8 @@
  * the operator pressed - which is the only moment anyone can judge whether it is safe to.
  */
 
+import { REQUIRED_BINARIES } from '../bundled-files.mjs';
+
 /** Stamped in at build time. Shown in the header so a phone can say what it is running. */
 declare const __BUILD_ID__: string;
 export const BUILD_ID: string = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev';
@@ -69,6 +71,18 @@ export function registerServiceWorker(onUpdate: () => void): void {
             // stop the app from opening, which is the only thing that actually matters here.
         });
     });
+}
+
+/**
+ * Have the worker keep the files that are for signed-in owners.
+ *
+ * Installed before the sign-in, the build did without them (sw-template.js). Asking for each is
+ * enough: the worker answers from its cache when it has the file and keeps it when it does not.
+ * Nothing without a worker to keep them, and a failure costs only the offline copy.
+ */
+export function keepOwnerFiles(): void {
+    if (typeof navigator === 'undefined' || !navigator.serviceWorker?.controller) return;
+    for (const file of REQUIRED_BINARIES) void fetch(`/${file}`).catch(() => {});
 }
 
 /**

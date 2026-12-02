@@ -17,12 +17,14 @@
  * the operation it describes, and a record that cannot be sent (no signal, an expired session) is
  * kept in a small outbox and sent after the next send that works.
  *
- * ## Nothing before the owner has read what is sent
+ * ## Nothing before the notice is answered, and nothing without a sign-in
  *
- * The preview says what it sends, when and what for in a notice on its first launch, and until the
- * owner confirms it nothing here sends (previewNotice.ts): a failure record waits in the outbox
- * exactly as it waits for a signal, and nothing flushes the outbox. The dialog is in front of every
- * control as well; these checks are what make that a rule of the code rather than of the screen.
+ * Every request here goes through `ownerApi()` (ownerApi.ts): none is made unless the first-run
+ * dialog has been answered and the gate says this browser is signed in with the right. The build is
+ * open to everyone, so for most readers that is never. A failure record that could not go waits in
+ * the outbox only on a device where an account was once confirmed - it is stamped with that account
+ * and leaves when the same one signs in again. On a device nobody ever signed in on it is not kept:
+ * what happened before a sign-in is never sent after one, and the privacy policy says so.
  *
  * ## There is no local store of captures
  *
@@ -30,8 +32,9 @@
  * has never kept one on the device. So "restore" here is the same thing: the saved image comes
  * back as a `.bin`, which the BACKUP step's compare-with-a-file mode takes as it is.
  */
-import { api, gateStatus, isPreviewBuild, outbox, type ApiResult, type GateState } from './owner-sync';
-import { noticeAcknowledged } from './previewNotice';
+import { gateStatus, isPreviewBuild, outbox, type ApiResult, type GateState } from './owner-sync';
+import { ownerApi, ownerBytes, signedInBefore } from './ownerApi';
+import { syncAllowed } from './previewNotice';
 import { BUILD_ID } from './pwa';
 
 export { gateStatus, reauthHref, type GateState } from './owner-sync';
@@ -42,7 +45,7 @@ export function canSync(): boolean {
 }
 
 /**
- * What this build is called on screen - WORKS for the owners' build - or '' in production, which
+ * What this build is called on screen - ACW for the owners' build - or '' in production, which
  * carries no `app-label`. Display only: what the build does is the variant's, never this.
  */
 export function buildLabel(): string {
@@ -97,22 +100,22 @@ export class SyncRequestError extends Error {
 
 export async function listRuns(): Promise<ApiResult<{ runs: CloudRun[] }>> {
     if (!canSync()) return NOT_SYNCING;
-    return api<{ runs: CloudRun[] }>('/api/runs?limit=50');
+    return ownerApi<{ runs: CloudRun[] }>('/api/runs?limit=50');
 }
 
 export async function listDiagnostics(): Promise<ApiResult<{ diagnostics: CloudDiagnostic[] }>> {
     if (!canSync()) return NOT_SYNCING;
-    return api<{ diagnostics: CloudDiagnostic[] }>('/api/diagnostics?limit=50');
+    return ownerApi<{ diagnostics: CloudDiagnostic[] }>('/api/diagnostics?limit=50');
 }
 
 export async function deleteRun(id: string): Promise<ApiResult<unknown>> {
     if (!canSync()) return NOT_SYNCING;
-    return api(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return ownerApi(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function deleteDiagnostic(id: string): Promise<ApiResult<unknown>> {
     if (!canSync()) return NOT_SYNCING;
-    return api(`/api/diagnostics/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return ownerApi(`/api/diagnostics/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 /**
@@ -124,8 +127,8 @@ export async function deleteDiagnostic(id: string): Promise<ApiResult<unknown>> 
  */
 export async function fetchRunPart(id: string, part: 'image' | 'log'): Promise<Uint8Array> {
     if (!canSync()) throw new Error('This build does not sync.');
-    const response = await fetch(`/api/runs/${encodeURIComponent(id)}?part=${part}`, { credentials: 'same-origin', cache: 'no-store' });
-    if (!response.ok) throw new SyncRequestError(part, response.status);
+    const { status, response } = await ownerBytes(`/api/runs/${encodeURIComponent(id)}?part=${part}`);
+    if (!response?.ok) throw new SyncRequestError(part, status);
     const stream = (response.body ?? new Blob([]).stream()).pipeThrough(new DecompressionStream('gzip'));
     return new Uint8Array(await new Response(stream).arrayBuffer());
 }
@@ -133,8 +136,8 @@ export async function fetchRunPart(id: string, part: 'image' | 'log'): Promise<U
 /** A saved error record's log, as text. */
 export async function fetchDiagnosticLog(id: string): Promise<string> {
     if (!canSync()) throw new Error('This build does not sync.');
-    const r = await api<{ diagnostic: { log_excerpt: string | null } }>(`/api/diagnostics/${encodeURIComponent(id)}`);
-    if (!r.ok || !r.data) throw new SyncRequestError('log', r.status);
+    const r = await ownerApi<{ diagnostic: { log_excerpt: string | null } }>(`/api/diagnostics/${encodeURIComponent(id)}`);
+    if (!r.ok || !r.data) throw new SyncRequestError('log', r.expired ? 401 : r.status);
     return r.data.diagnostic.log_excerpt ?? '';
 }
 
@@ -184,24 +187,27 @@ function newId(): string {
  */
 function settled(r: ApiResult<unknown>): boolean {
     if (r.ok) return true;
+    // Refused before a request was made (`status` 0): not signed in, or not answered. Not settled.
     return r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429;
 }
 
 /**
  * One waiting record to the server, and whether the outbox is done with it.
  *
- * `false` - "not yet", which is how the outbox keeps a record - while the notice is unconfirmed, and
- * without a request. So a flush started from anywhere cannot send ahead of the owner's confirmation.
+ * `false` - "not yet", which is how the outbox keeps a record - while the notice is unconfirmed or
+ * nobody is signed in, and without a request. So a flush started from anywhere cannot send ahead of
+ * either.
  */
 const send = async (record: unknown): Promise<boolean> =>
-    noticeAcknowledged() && settled(await api('/api/diagnostics', { method: 'POST', body: record }));
+    settled(await ownerApi('/api/diagnostics', { method: 'POST', body: record }));
 
 /**
  * Record a failure. Returns at once; never throws; does nothing outside the preview build.
  *
  * The record is sent now if it can be, and after it anything the outbox was holding, oldest first.
- * If it cannot be, it joins the outbox (newest twenty kept). Before the owner has confirmed the
- * notice it joins the outbox unsent, and goes with the first flush after the confirmation.
+ * If it cannot be - no signal, a lapsed sign-in, the notice not yet answered - it joins the outbox
+ * (newest twenty kept), but only where there is an account it could later go to. Where nobody ever
+ * signed in it is dropped, unsent.
  */
 export function recordDiagnostic(input: DiagnosticInput): void {
     if (!canSync()) return;
@@ -218,13 +224,9 @@ export function recordDiagnostic(input: DiagnosticInput): void {
     };
     void (async () => {
         try {
-            if (!noticeAcknowledged()) {
-                await box.add(record);
-                return;
-            }
-            const r = await api('/api/diagnostics', { method: 'POST', body: record });
+            const r = await ownerApi('/api/diagnostics', { method: 'POST', body: record });
             if (r.ok) await box.flush(send);
-            else if (!settled(r)) await box.add(record);
+            else if (!settled(r) && signedInBefore()) await box.add(record);
         } catch {
             // Losing a record is better than breaking the operation it describes.
         }
@@ -234,10 +236,10 @@ export function recordDiagnostic(input: DiagnosticInput): void {
 /**
  * Send whatever is waiting. Called after any sync request that worked. Never throws.
  *
- * Nothing at all before the notice is confirmed - not even the gate check a flush starts with.
+ * Nothing at all before the notice is answered - not even the gate check a flush starts with.
  */
 export function flushDiagnostics(): void {
-    if (!canSync() || !noticeAcknowledged()) return;
+    if (!syncAllowed()) return;
     void box.flush(send).catch(() => {});
 }
 

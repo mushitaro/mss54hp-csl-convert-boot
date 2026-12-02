@@ -207,6 +207,12 @@ const JA = {
     programVariantOf: (stand: string, zb: string) => `${stand} / ${zb}`,
     programNoVariants: 'CSL のパラメータが見つかりませんでした。MSS54 フォルダを選んでください。',
     programNoProgram: 'CSL のプログラム (.0PA) が見つかりませんでした。パラメータだけでは書き込めません。',
+    // The bundled files are served to signed-in owners only (functions/_middleware.ts). What a
+    // reader without a sign-in is told is what still works: their own copy of the same files.
+    programNeedsSignIn: '同梱の SP-DATEN は、サインインすると使えます。お手元の SP-DATEN（7837340A.0PA と、CSL の .0DA）を選んでも進められます。',
+    programLoadFailed: '同梱の SP-DATEN を読み込めませんでした。お手元の SP-DATEN を選んでも進められます。',
+    programOwnFiles: 'ファイルを選ぶ',
+    programPatchedNeedsSignIn: '同梱のコミュニティパッチは、サインインすると使えます。お手元のファイル（.bin）を選んでも、同じように純正 .0PA と突き合わせて検証します。',
     programChecksumBad: (file: string) => `${file} が自身の宣言チェックサムと一致しません。使わないでください。`,
     programPickPrompt: '版を選んでください。',
     patchTitle: '車両の装備',
@@ -422,33 +428,56 @@ const JA = {
     syncEmpty: 'まだありません。',
     syncLoading: '読み込んでいます…',
     syncLoadFailed: '一覧を読めませんでした。',
-    // A lapsed sign-in, said in the notice slot rather than in this panel: it stops updates as
-    // well as SYNC (reauth.ts). UPLOAD is named because it is what the owner would press and find
-    // refused; saving the log writes to the phone and still works. The clock line promises only
-    // what the app does - ask again every minute, and go once the clock agrees.
-    signInLapsed: 'この端末のサインインが切れています。サインインし直すまで、更新が届かず、UPLOAD もできません。',
+    // A lapsed sign-in, said in the notice slot rather than in this panel, with SIGN IN under it
+    // (reauth.ts). UPLOAD is named because it is what the owner would press and miss; everything
+    // else works without a sign-in, and the gate being open, updates still arrive. The clock line is
+    // for a closed gate, and promises only what the app does - ask again every minute, and go once
+    // the clock agrees.
+    signInLapsed: 'この端末のサインインが切れています。サインインし直すと、UPLOAD と SYNC が使えます。ほかはこのまま使えます。',
     signInClockOut: 'この端末のサインインが切れていて、端末の時計もずれています。時計が合えば、自動でサインインし直します。',
     syncReauth: 'SIGN IN',
+    /** This app's AI features, by name, for the family's sentences (acwCopy.ts). */
+    aiFeatures: 'UPLOAD、SYNC、記録の送信',
+    signInForUpload: 'UPLOAD は、サインインすると使えます。',
     syncReauthConfirm: 'まだ保存していないログがあります。サインインのためにこの画面を離れると消えます。\n\n続けますか？',
     syncDeleteRun: (when: string) => `${when} のイメージとログをクラウドから削除します。元に戻せません。\n\n削除しますか？`,
     syncDeleteError: (when: string) => `${when} の失敗の記録をクラウドから削除します。元に戻せません。\n\n削除しますか？`,
     syncPractice: 'PRACTICE',
     privacy: 'PRIVACY',
 
-    // --- the first-run notice (preview only) ---------------------------------------------------
-    // What m3's notice page said (NOTICE_COPY and NOTICE_APPS['boot-preview'] from tsunagi-m3
+    // --- the first-run dialog (ACW only): the disclaimer ----------------------------------------
+    // The family's five lines (TUNER's DisclaimerDialog, tsunagi-m-ux §6), in words true of this app.
+    // A changed line is a new DISCLAIMER_KEY (previewNotice.ts). `agreeNote` names the button, so the
+    // button is in the reader's language.
+    disclaimerTitle: '免責事項',
+    disclaimerIntro: '本ソフトウェア（以下「本ツール」）は、BMW E46 M3 の DME（MSS54HP）を OBD から読み出し、'
+        + 'ブートローダとプログラムを CSL 相当に書き換えることを目指す実験的なツールです。ご利用の前に、以下すべてにご同意ください。',
+    disclaimerLines: [
+        ['DME の書き換えは、DME・エンジン・駆動系・車両その他に', { b: '重大な損傷' }, 'を与える可能性があり、ブートローダの書き換えに失敗すると OBD からは戻せません。すべて', { b: '自己責任' }, 'でご利用ください。'],
+        ['本ツールは', { b: '現状有姿・無保証' }, 'で提供されます。作者および貢献者は、本ツールの使用または使用不能に起因するいかなる損害についても', { b: '一切責任を負いません' }, '。'],
+        ['チューニングは競技・オフロード等、', { b: '法令で認められた用途' }, 'に限られます。公道走行・排出ガス・保安基準その他の', { b: '法令適合は利用者の責任' }, 'です。'],
+        ['最初に取った', { b: 'バックアップ' }, 'を、必ず保管してください。VIN・AIF・フラッシュ回数を含む、その車だけの控えです。'],
+        ['13.5 V の安定化電源をつなぎ、エンジンを止め、', { b: '電源と通信が安定した環境' }, 'で行ってください。途中で止まると DME を破損させる恐れがあります。'],
+    ] as (string | { b: string })[][],
+    disclaimerAgreeNote: '「同意して続ける」を押した場合、上記に同意したものとみなします。',
+    disclaimerDontShow: '今後表示しない',
+
+    // --- the first-run dialog (ACW only): the notice --------------------------------------------
+    // Opens with the family's sentences (acwCopy.ts), which are the privacy policy's: open to
+    // everyone, nothing sent while not signed in. The list below them is this app's. What m3's notice page said (NOTICE_COPY and NOTICE_APPS['boot-preview'] from tsunagi-m3
     // `lib/preview-notice-copy.ts`, removed with the page in 941b5d8), except where the shared words
     // were not true of this app (2026-09-24): a run leaves on UPLOAD, not SYNC, and a record only
     // when something fails, not after every operation - carrying the DME's IDENT reply (`ident` in
     // sync.ts), which the records line names. `noticeAlsoSent` is unchanged because it is
     // true here - a run carries the build and the user agent just as a record does (upload.ts,
     // functions/api/runs). The privacy policy's #preview section says the same at length, so a
-    // change here is a change there too. The build is called WORKS - ワークス版 in Japanese prose,
-    // "the WORKS build" in English (the operator, 2026-09-25); the variant is still `preview`. The
-    // title is the app's name plus WORKS - chrome, the same in both languages and never translated -
+    // change here is a change there too, and a new NOTICE_KEY (previewNotice.ts). The build is called
+    // ACW - ACW 版 in Japanese prose, "the ACW build" in English (the operator, 2026-12-02); the
+    // variant is still `preview`. The
+    // title is the app's name plus ACW - chrome, the same in both languages and never translated -
     // and is drawn in the dialog (cloud.tsx) with the wordmark's mark.
-    noticeLead: 'このワークス版は、保存した記録を別の端末でも開けるよう、また不具合を調べられるよう、'
-        + '次のものを運営者のサーバーへ送ります。',
+    noticeLimits: 'サインインしていなくても、読み出し、バックアップ、照合、PRACTICE が使えます。'
+        + 'BMW の SP-DATEN などの同梱ファイルは、サインインすると付いてきます。お手元のファイルでも進められます。',
     noticeSessionsTitle: '保存したセッション',
     noticeSessions: 'DME の 1 MiB バックアップ（VIN・AIF・フラッシュ回数を含む）と、その操作の記録',
     noticeSessionsWhen: 'UPLOAD を押したときに送ります。',
@@ -465,7 +494,7 @@ const JA = {
     noticeDelete: '保存したセッションとエラーの記録は、アプリの中でいつでも削除できます。'
         + 'まとめて削除したいときは、Discord からご連絡ください。',
     noticePolicy: '詳しくはプライバシーポリシー',
-    noticeConfirm: '確認して続ける',
+    noticeConfirm: '同意して続ける',
 
     // --- generic -----------------------------------------------------------------------------
     retry: 'もう一度',
@@ -588,6 +617,10 @@ const EN: typeof JA = {
     programVariantOf: (stand, zb) => `${stand} / ${zb}`,
     programNoVariants: 'No CSL calibration found. Select the MSS54 folder.',
     programNoProgram: 'No CSL program (.0PA) found. Calibrations alone cannot be written.',
+    programNeedsSignIn: 'The bundled SP-DATEN is there once you sign in. You can also go on with your own: choose 7837340A.0PA and the CSL .0DA files.',
+    programLoadFailed: 'The bundled SP-DATEN could not be loaded. You can go on with your own files.',
+    programOwnFiles: 'Choose files',
+    programPatchedNeedsSignIn: 'The bundled community patch is there once you sign in. A copy of your own (.bin) is verified against the factory .0PA in the same way.',
     programChecksumBad: (file) => `${file} does not match its own declared checksum. Do not use it.`,
     programPickPrompt: 'Choose a version.',
     patchTitle: 'What the car has fitted',
@@ -758,17 +791,33 @@ const EN: typeof JA = {
     syncEmpty: 'Nothing yet.',
     syncLoading: 'Loading…',
     syncLoadFailed: 'Could not load the list.',
-    signInLapsed: 'The sign-in on this device has lapsed. Until you sign in again, no updates arrive and UPLOAD does not work.',
+    signInLapsed: 'The sign-in on this device has lapsed. Sign in again to use UPLOAD and SYNC. Everything else works as it is.',
     signInClockOut: 'The sign-in on this device has lapsed, and the device clock is out. Once the clock is right, it signs in again by itself.',
     syncReauth: 'SIGN IN',
+    aiFeatures: 'UPLOAD, SYNC and the records',
+    signInForUpload: 'Sign in to use UPLOAD.',
     syncReauthConfirm: 'There is a log you have not saved. Leaving this screen to sign in will lose it.\n\nContinue?',
     syncDeleteRun: (when) => `Delete the image and log from ${when} from the cloud? This cannot be undone.`,
     syncDeleteError: (when) => `Delete the failure record from ${when} from the cloud? This cannot be undone.`,
     syncPractice: 'PRACTICE',
     privacy: 'PRIVACY',
 
-    noticeLead: 'So that what you save opens on your other devices, and so that faults can be investigated, '
-        + 'this WORKS build sends the following to our server.',
+    disclaimerTitle: 'DISCLAIMER',
+    disclaimerIntro: 'This software (the "Tool") is an experimental utility for reading the DME (MSS54HP) of the '
+        + 'BMW E46 M3 over OBD, with the aim of rewriting its bootloader and program to CSL. Before using it, '
+        + 'you must agree to all of the following.',
+    disclaimerLines: [
+        ['Rewriting a DME may cause ', { b: 'serious damage' }, ' to the DME, engine, drivetrain, vehicle, and beyond, and a bootloader rewrite that fails cannot be undone over OBD. Use it entirely ', { b: 'at your own risk' }, '.'],
+        ['This Tool is provided ', { b: 'as-is, without warranty' }, '. The author and contributors accept ', { b: 'no liability whatsoever' }, ' for any damage arising from its use or inability to be used.'],
+        ['Tuning is limited to ', { b: 'legally permitted uses' }, ' such as competition and off-road. ', { b: 'Legal compliance' }, ' for public-road use, emissions, and safety standards is the user’s responsibility.'],
+        ['Always keep the first ', { b: 'backup' }, ' you take. It is the only copy of that car’s VIN, AIF and flash counter.'],
+        ['Use a 13.5 V regulated supply with the engine stopped, so that ', { b: 'power and connection are stable' }, '. Interrupting an operation can damage the DME.'],
+    ],
+    disclaimerAgreeNote: 'Pressing “Agree & Continue” is taken as your acceptance of the above.',
+    disclaimerDontShow: 'Don’t show again',
+
+    noticeLimits: 'Without a sign-in you can read, back up, verify and run PRACTICE. The bundled files, BMW’s '
+        + 'SP-DATEN among them, come with a sign-in; your own copies work too.',
     noticeSessionsTitle: 'Sessions you save',
     noticeSessions: 'the 1 MiB DME backup (including the VIN, AIF and flash counter) and the log of the session',
     noticeSessionsWhen: 'Sent when you press UPLOAD.',
@@ -787,7 +836,7 @@ const EN: typeof JA = {
     noticeDelete: 'You can delete saved sessions and error records in the app at any time. '
         + 'To have everything deleted at once, contact us on Discord.',
     noticePolicy: 'Privacy policy, in full',
-    noticeConfirm: 'Confirm and continue',
+    noticeConfirm: 'Agree & Continue',
 
     hubPickOne: 'Choose one.',
     hubNothingToConvert: 'There is nothing here to convert.',

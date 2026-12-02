@@ -22,9 +22,10 @@
  *
  * ## Which project this is
  *
- * The owners' preview: `mss54hp-csl-convert-boot-preview`, the only place this tool is served. The
+ * The ACW build: `mss54hp-csl-convert-boot-preview`, the only place this tool is served. The
  * whole origin - page, bundle, service worker, the BMW files the app carries - is behind the owner
- * gate (functions/_middleware.ts). There is no production and no staging for this tool.
+ * gate (functions/_middleware.ts), which is open: everyone gets the app, and the BMW files and the
+ * API are for signed-in owners only. There is no production and no staging for this tool.
  *
  * `name` must equal the Pages project: wrangler applies the D1 binding below only to a deployment
  * whose --project-name matches it, and says nothing when it does not. `npm run deploy`
@@ -42,7 +43,7 @@
  *   npx wrangler d1 export mss54hp-boot-runs --remote --output <outside the repo>/runs-before.sql
  *   npm run db:migrate:remote                  # 0002: owner column + trigger, diagnostics table
  *   # in tsunagi-m3, which pipes M3_CLIENT_SECRET into this project without printing it:
- *   npm run access:client -- --id boot-preview --name "MSS54HP CSL CONVERT /// BOOT — WORKS" \
+ *   npm run access:client -- --id boot-preview --name "MSS54HP CSL CONVERT /// BOOT — ACW" \
  *     --origin https://mss54hp-csl-convert-boot-preview.pages.dev --project mss54hp-csl-convert-boot-preview
  *
  * Then `npm run deploy` for every build after that.
@@ -55,6 +56,13 @@
     // Pinned rather than tracking "latest". A runtime that changes under a tool that flashes an
     // ECU, between one session in the garage and the next, is a variable nobody asked for.
     "compatibility_date": "2026-08-01",
+
+    "vars": {
+        // The owner gate lets everyone through; whoever m3 confirms gets an owner (functions/
+        // _owner-gate/gate.ts, "Closed and open"). Only this exact word opens it: take the line away
+        // and the next deployment is closed, as it was before 2026-12.
+        "GATE_MODE": "open"
+    },
 
     "d1_databases": [
         {

@@ -17,8 +17,9 @@
  * ## Whose rows these are
  *
  * The owner gate (`functions/_middleware.ts`) runs before every route. It resolves the m3 account
- * behind the request's session cookie and puts it on `context.data.owner`; nothing reaches a
- * handler without one. The owner of a row is that account and never anything the client sent, so
+ * behind the request's session cookie and puts it on `context.data.owner`. The gate is open, so a
+ * request may reach a handler with no owner; every handler asks `ownerAndDb` first and answers 401
+ * then. The owner of a row is that account and never anything the client sent, so
  * every query here carries `owner = ?`, and an id that already belongs to someone else is refused
  * rather than overwritten.
  *
