@@ -20,9 +20,13 @@ beforeEach(() => {
     seen = [];
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
         seen.push({ url, init });
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response(JSON.stringify(gateSays(url) ?? { ok: true }), { status: 200 });
     }) as unknown as typeof globalThis.fetch;
 });
+
+/** The gate's answer to its status: signed in, as owner-a. Nothing is sent without it (ownerApi.ts). */
+const gateSays = (url: string) =>
+    (url.startsWith('/_gate/status?') ? { state: 'active', account_label: 'owner-a' } : null);
 
 afterEach(() => {
     globalThis.fetch = realFetch;
@@ -41,11 +45,13 @@ function page(meta: Record<string, string>) {
 }
 
 /**
- * A browser where the owner has confirmed the preview's first-run notice. Before that the preview
+ * A browser where the owner has answered the first-run dialog. Before that the preview
  * sends nothing at all - previewNotice.test.ts is about that; these are about what it sends after.
  */
 function confirmed() {
-    const kept = new Map([['preview-notice:v1', '2026-09-24T00:00:00.000Z']]);
+    const kept = new Map([
+        ['preview-notice:v2', '2026-12-02T00:00:00.000Z'], ['disclaimer:v1', '2026-12-02T00:00:00.000Z'],
+    ]);
     (globalThis as { localStorage?: unknown }).localStorage = {
         getItem: (key: string) => kept.get(key) ?? null,
         setItem: (key: string, value: string) => { kept.set(key, value); },
@@ -79,8 +85,7 @@ describe('a failure in the preview build', () => {
         const log = Array.from({ length: 300 }, (_, i) => `LINE ${i}`);
 
         recordDiagnostic({ stage: 'IDENT', error: 'login refused', log, practice: true, ident: 'MSS54HP' });
-        await tick();
-        await tick();
+        for (let i = 0; i < 5; i++) await tick();
 
         const post = seen.find((s) => s.url === '/api/diagnostics');
         expect(post, 'one POST to the diagnostics route').toBeDefined();
@@ -124,12 +129,14 @@ describe('a download after the sign-in has lapsed', () => {
     const answer = (status: number) => {
         globalThis.fetch = (async (url: string, init?: RequestInit) => {
             seen.push({ url, init });
+            if (gateSays(url)) return new Response(JSON.stringify(gateSays(url)), { status: 200 });
             return new Response(JSON.stringify({ error: 'x' }), { status });
         }) as unknown as typeof globalThis.fetch;
     };
 
     it('says so by its status, for IMAGE, LOG and an error record LOG, so the app can offer SIGN IN', async () => {
         page({ 'app-variant': 'preview' });
+        confirmed();
         answer(401);
         for (const attempt of [fetchRunPart('r1', 'image'), fetchRunPart('r1', 'log'), fetchDiagnosticLog('d1')]) {
             const error = await attempt.then(() => null, (e: unknown) => e);
@@ -140,6 +147,7 @@ describe('a download after the sign-in has lapsed', () => {
 
     it('is not confused with any other refusal', async () => {
         page({ 'app-variant': 'preview' });
+        confirmed();
         answer(404);
         const error = await fetchRunPart('r1', 'image').then(() => null, (e: unknown) => e);
         expect(error).toBeInstanceOf(SyncRequestError);

@@ -1,7 +1,7 @@
 # Third-party notices and data provenance
 
 This file records what this project depends on, what it is derived from, and which of
-those things are in this repository, which are served by the WORKS build, and which never
+those things are in this repository, which are served by the ACW build, and which never
 leave the developer's machine.
 
 **This is a record of facts, not legal advice.** The provenance questions in §3 are
@@ -32,10 +32,11 @@ run through `npx` for local development and deployment and is not a dependency.
 
 ### 1.3 What the app talks to
 
-The cable, over WebUSB. In the WORKS build, also its own origin: `/_gate/status` (is the
-owner still signed in) and `/api/runs` / `/api/diagnostics` (the owner's saved sessions and
-error records). Nothing goes to a third party. The production build makes no request to
-any API at all.
+The cable, over WebUSB. In the ACW build, also its own origin: `/_gate/status` (is anyone
+signed in) and, only while an owner is, `/api/runs` / `/api/diagnostics` (the owner's saved
+sessions and error records). Not signed in, it sends nothing. Nothing it reads or holds goes
+to a third party; the page loads its two typefaces from Google Fonts. The production build
+makes no request to any API at all.
 
 ---
 
@@ -104,7 +105,7 @@ environment variable (`CSL_0401_BIN`, `CP_V1_BIN`), and skip the same way.
 
 ### 2.5 Real sessions
 
-Captures and logs from real cars are uploaded by their owners to the WORKS build's database
+Captures and logs from real cars are uploaded by their owners to the ACW build's database
 (Cloudflare D1), filed under the owner's m3 account and readable only by that account. None
 of it is, or ever will be, in this repository.
 
@@ -136,9 +137,10 @@ of one beyond what a fact needs, is committed.
 
 ---
 
-## 5. The WORKS build serves §2.1-§2.3
+## 5. The ACW build serves §2.1-§2.3, to signed-in owners only
 
-The WORKS build (`README.md`, "ワークス版") serves the SP-DATEN files, the bootloader and the
-patched program from its own origin so that the app opens and works offline in a garage.
-It serves them only behind the owner gate - to signed-in owners who hold `owner_preview` on
-m3.tsunagi.app - and never from this repository or any public URL.
+The ACW build is open to everyone; these files are not. It serves the SP-DATEN files, the
+bootloader and the patched program from its own origin, so that the app works offline in a
+garage, but only to signed-in owners who hold `owner_preview` on m3.tsunagi.app
+(`OWNER_ONLY` in `functions/_middleware.ts`) - and never from this repository or any public
+URL. Anyone else gets a 401 at their addresses, and uses the app with their own copies.

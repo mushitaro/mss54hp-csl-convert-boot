@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// deploy — build the owners' preview and put it on Cloudflare Pages, or refuse and say why.
+// deploy — build the ACW build and put it on Cloudflare Pages, or refuse and say why.
 //
 //   npm run deploy            every guard, the preview build, then `wrangler pages deploy`
 //   npm run deploy -- --check every guard and the build, and stop before anything is uploaded
@@ -9,8 +9,8 @@
 //   1. wrangler.jsonc names a project other than the preview. The D1 binding applies only when the
 //      config's name matches the project, silently otherwise; the name is read from there, never
 //      passed in, so the two cannot disagree.
-//   2. functions/_middleware.ts is missing, or `gate:verify` fails. Without the gate this origin
-//      serves the app, the API and BMW's files to anyone.
+//   2. functions/_middleware.ts is missing, or `gate:verify` fails. The gate is open to everyone
+//      (GATE_MODE), and it is what keeps the API and BMW's files for signed-in owners.
 //   3. check-public-tree fails. The source of what is served is public; so must the tree be clean.
 //      And `npm run typecheck` fails - which includes functions/ against the Workers types, so a
 //      handler or D1 mistake in the owner-scoped API cannot ship on a green build alone.
@@ -26,7 +26,7 @@
 //      would ask it. If it cannot be asked (offline, rate-limited, GitHub down), that is a refusal
 //      too: not verified is not the same as public.
 //   6. The build (M_VARIANT=preview) fails its own checks (packages/web/vite.config.ts), carries a
-//      sync-token meta, is not called WORKS (its app-label - what the owners see; the variant stays
+//      sync-token meta, is not called ACW (its app-label - what the owners see; the variant stays
 //      preview), stamps a different or dirty sha, lacks the BMW files the app needs
 //      offline - they are not in the repository and have to be supplied locally
 //      (THIRD-PARTY-NOTICES.md §2) - or carries anything else in dist/{spdaten,program,bootloader}.
@@ -160,12 +160,12 @@ if (variant !== 'preview') refuse(`the build says app-variant "${variant}", not 
 // What the owners see it called (the operator, 2026-09-25). A literal, like the variant above, and
 // not read from vite.config.ts: renaming the build takes a change here as well as there.
 const labels = [...index.matchAll(/<meta\s+name="app-label"\s+content="([^"]*)"/g)].map((m) => m[1]);
-if (labels.length !== 1 || labels[0] !== 'WORKS') refuse(`the build says app-label ${JSON.stringify(labels)}, not ["WORKS"].`);
+if (labels.length !== 1 || labels[0] !== 'ACW') refuse(`the build says app-label ${JSON.stringify(labels)}, not ["ACW"].`);
 const stamped = buildId.split('.').pop() ?? '';
 if (!/^[0-9a-f]{7,40}$/.test(stamped) || !head.startsWith(stamped)) {
     refuse(`build-id "${buildId}" does not name the clean HEAD ${head.slice(0, 7)}.`);
 }
-ok(`build ${buildId}, app-variant preview, app-label WORKS, ${REQUIRED_BINARIES.length} bundled files present`);
+ok(`build ${buildId}, app-variant preview, app-label ACW, ${REQUIRED_BINARIES.length} bundled files present`);
 
 if (CHECK_ONLY) {
     console.log('\n--check: every guard passed; nothing was uploaded.');

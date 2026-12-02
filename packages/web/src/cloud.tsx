@@ -2,9 +2,10 @@
  * The SYNC panel: what this owner has saved, and which account it is saved to. Preview build only -
  * App renders it behind `canSync()`.
  *
- * A lapsed sign-in is not said here. It stops updates as well as SYNC, so it is the app's to say -
- * in the notice slot, with SIGN IN under it (reauth.ts) - and saying it here too would be the same
- * sentence and the same control twice on one screen.
+ * Without a sign-in it says what one is for, with the one line about MOROMI and the link to MESH -
+ * the only place in the app that has that line (MESH's plan §2.1). Where nobody ever signed in on this
+ * device SIGN IN is here too; a lapsed sign-in is said in the notice slot, with SIGN IN under it
+ * (reauth.ts), so neither the sentence nor the control is on one screen twice.
  *
  * It sits on the LINK screen and nowhere else. That is the one screen where nothing is connected
  * and nothing is running, which is exactly when opening a file costs nothing, and it keeps the
@@ -14,16 +15,22 @@
  * everything that came from a machine (times, idents, the account), neutral grey for controls
  * that describe no machine state.
  *
- * The preview's other surfaces live here too, behind the same bit: PRIVACY, and the notice of what
- * the preview sends, shown on its first launch before anything else (`PreviewNotice`).
+ * The preview's other surfaces live here too, behind the same bit: PRIVACY, and the first-run dialog -
+ * the disclaimer and the notice of what the build sends - before anything else (`PreviewNotice`).
  */
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Check, ExternalLink, Shield } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, Check, ExternalLink, Shield } from 'lucide-react';
+import { ACW_COPY } from './acwCopy';
+import { MESH } from './credits';
 import type { CloudDiagnostic, CloudRun } from './sync';
 import { TripleSlash } from './components';
 import { lang, t } from './copy';
 
 export interface CloudPanelProps {
+    /** Not signed in: `never` on this device, or `lapsed`. Null while the gate says so, or does not say. */
+    signedOut: 'never' | 'lapsed' | null;
+    /** SIGN IN from here: leaving the page would lose nothing now. Null while it would, or is offered elsewhere. */
+    onSignIn: (() => void) | null;
     /** The account label from the gate (`#XXXX`), or null while it is not known. */
     account: string | null;
     runs: readonly CloudRun[] | null;
@@ -56,6 +63,36 @@ export function when(ms: number): string {
 export function CloudPanel(props: CloudPanelProps): ReactNode {
     const c = t();
     const { runs, errors } = props;
+    if (props.signedOut) {
+        const acw = ACW_COPY[lang()];
+        return (
+            <div className="px-4 pb-4">
+                <div className="rounded-lg bg-slate-900 p-3">
+                    <span className="text-[9px] font-bold tracking-widest uppercase text-slate-400">SYNC</span>
+                    {/* A lapse is in the notice slot, with SIGN IN under it: not said twice on one screen. */}
+                    {props.signedOut === 'never' && (
+                        <p className="mt-2 text-[11px] leading-[1.6] text-slate-300">{acw.signInToUse(c.aiFeatures)}</p>
+                    )}
+                    <p className="mt-2 text-[10px] leading-[1.6] text-slate-500">
+                        {acw.work(c.aiFeatures)}{' '}
+                        <a
+                            href={MESH[lang()]}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="-my-3 inline-flex items-center gap-1 whitespace-nowrap py-3 text-blue-400 underline underline-offset-2 active:text-blue-300"
+                        >
+                            {acw.mesh}
+                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </a>
+                    </p>
+                    <div className="mt-2 flex items-center justify-between">
+                        {props.onSignIn ? <RowAction label={c.syncReauth} onClick={props.onSignIn} /> : <span />}
+                        <PrivacyLink />
+                    </div>
+                </div>
+            </div>
+        );
+    }
     return (
         <div className="px-4 pb-4">
             <div className="rounded-lg bg-slate-900 p-3">
@@ -163,23 +200,25 @@ export function PrivacyHeaderLink(): ReactNode {
 }
 
 /**
- * What the preview sends, and why - on its first launch, before it sends any of it.
+ * The gate in front of the ACW build: the disclaimer, and what the build sends and why - in front of
+ * everyone, signed in or not, because the app is open to everyone.
  *
- * m3's notice, in the words that are true of this app (copy.ts). It used to be a page on m3 that a
- * first visit passed through; it is here now, as TUNER's disclaimer is, so the code that sends is
- * the code that says what it sends. Whether it is shown, and what waits until it is confirmed, is previewNotice.ts;
- * App renders it only in the preview, over an app it has made `inert`.
+ * The family's one shape (TUNER's DisclaimerDialog, tsunagi-m-ux §6): the five lines, the note that
+ * pressing the button accepts them, and the notice UNDER that note, so that "the above" stays the
+ * five lines. Whether it is shown, and what waits until it is answered, is previewNotice.ts; App
+ * renders it over an app it has made `inert`.
  *
- * One way on: the button. No close control, no Escape, and the scrim closes nothing. The notice asks
- * for nothing but reading - and a dialog that goes away without its button goes away unread.
+ * One way on: the button. No close control, no Escape, and the scrim closes nothing.
  *
  * Laid out for the phone the app runs on. The frame is capped to the screen with a 16 px gutter and
- * only its middle scrolls, so the button stays on screen however long the text runs: full width, at
- * the bottom of the frame where the thumb already is, 48 px tall. The geometry rule is TUNER's gate's
- * - if this does not fit, the app does not open.
+ * only its middle scrolls, so the button stays on screen however long the text runs: at the bottom of
+ * the frame where the thumb already is, 48 px tall, with 今後表示しない to its left. The geometry rule is
+ * TUNER's gate's - if this does not fit, the app does not open.
  */
-export function PreviewNotice({ onConfirm }: { onConfirm: () => void }): ReactNode {
+export function PreviewNotice({ onConfirm }: { onConfirm: (dontShowAgain: boolean) => void }): ReactNode {
     const c = t();
+    const acw = ACW_COPY[lang()];
+    const [dontShowAgain, setDontShowAgain] = useState(false);
     const frame = useRef<HTMLDivElement>(null);
     // Into the dialog, so a screen reader starts at its title and Tab starts inside it. The app
     // behind is `inert`, so there is nowhere else for focus to be.
@@ -194,30 +233,48 @@ export function PreviewNotice({ onConfirm }: { onConfirm: () => void }): ReactNo
                     ref={frame}
                     role="dialog"
                     aria-modal="true"
-                    aria-labelledby="preview-notice-title"
-                    aria-describedby="preview-notice-lead"
+                    aria-labelledby="disclaimer-title"
+                    aria-describedby="disclaimer-intro"
                     lang={lang()}
                     tabIndex={-1}
                     className="flex max-h-full w-full max-w-[398px] flex-col rounded-lg border border-slate-700 bg-slate-900 shadow-xl outline-none"
                 >
-                    {/* The app's own name heads it: the header it would otherwise read is under the
-                        scrim, and this is the first thing a new owner sees of the app. */}
                     <div className="flex shrink-0 items-center gap-2 border-b border-slate-800 px-4 py-3">
-                        <Shield className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden="true" />
                         <h2
-                            id="preview-notice-title"
+                            id="disclaimer-title"
                             className="text-[11px] font-bold uppercase leading-[1.4] tracking-wide text-slate-200"
                         >
-                            MSS54HP CSL CONVERT{' '}
-                            <TripleSlash />{' '}
-                            <span className="text-slate-400">BOOT — WORKS</span>
+                            {c.disclaimerTitle}
                         </h2>
                     </div>
 
                     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-4 pb-1">
-                        <p id="preview-notice-lead" className="text-[11px] leading-[1.6] text-slate-300">
-                            {c.noticeLead}
-                        </p>
+                        <p id="disclaimer-intro" className="text-[11px] leading-[1.6] text-slate-300">{c.disclaimerIntro}</p>
+                        <ul className="space-y-2">
+                            {c.disclaimerLines.map((line, i) => (
+                                <li key={i} className="flex gap-2 text-[11px] leading-[1.6] text-slate-300">
+                                    <span className="shrink-0 text-slate-600" aria-hidden="true">—</span>
+                                    <span>
+                                        {line.map((part, j) => (typeof part === 'string'
+                                            ? part
+                                            : <span key={j} className="font-bold text-slate-100">{part.b}</span>))}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                        <p className="text-[10px] leading-[1.6] text-slate-500">{c.disclaimerAgreeNote}</p>
+
+                        {/* The notice, headed by the app's own name: the header it would otherwise
+                            read is under the scrim. */}
+                        <h3 className="border-t border-slate-800 pt-3 text-[11px] font-bold uppercase leading-[1.4] tracking-wide text-slate-200">
+                            MSS54HP CSL CONVERT{' '}
+                            <TripleSlash />{' '}
+                            <span className="text-slate-400">BOOT — ACW</span>
+                        </h3>
+                        {[acw.open, c.noticeLimits, acw.ai(c.aiFeatures), acw.sentWhenSignedIn].map((line) => (
+                            <p key={line} className="text-[11px] leading-[1.6] text-slate-300">{line}</p>
+                        ))}
 
                         {/* What leaves the phone, each in its own well: the two things this notice
                             is about, findable at a glance before any of the rest is read. */}
@@ -247,11 +304,20 @@ export function PreviewNotice({ onConfirm }: { onConfirm: () => void }): ReactNo
                         </p>
                     </div>
 
-                    <div className="shrink-0 border-t border-slate-800 p-3">
+                    <div className="flex shrink-0 items-center gap-3 border-t border-slate-800 p-3">
+                        <label className="flex min-h-[48px] shrink-0 cursor-pointer select-none items-center gap-2 pl-1 text-[11px] text-slate-400">
+                            <input
+                                type="checkbox"
+                                checked={dontShowAgain}
+                                onChange={(e) => setDontShowAgain(e.target.checked)}
+                                className="h-4 w-4 accent-blue-500"
+                            />
+                            <span>{c.disclaimerDontShow}</span>
+                        </label>
                         <button
                             type="button"
-                            onClick={onConfirm}
-                            className="flex h-12 w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 text-[11px] font-bold uppercase tracking-widest text-slate-100 transition-colors hover:bg-blue-500 active:bg-blue-500"
+                            onClick={() => onConfirm(dontShowAgain)}
+                            className="flex h-12 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 text-[11px] font-bold uppercase tracking-widest text-slate-100 transition-colors hover:bg-blue-500 active:bg-blue-500"
                         >
                             <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             {c.noticeConfirm}

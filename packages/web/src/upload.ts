@@ -16,15 +16,17 @@
  *
  * A capture carries the VIN, the AIF and the flash counter of a specific car. It leaves the phone
  * only when someone taps UPLOAD - never as a side effect of finishing a backup. Only the preview
- * build offers that control; the production build sends nothing anywhere. And not before the owner
- * has confirmed the preview's first-run notice of what it sends (previewNotice.ts): `uploadRun`
- * refuses until then, whatever calls it.
+ * build offers that control, and only to someone signed in; the production build sends nothing
+ * anywhere. And not before the first-run dialog has been answered (previewNotice.ts) and the gate
+ * has said who is asking (ownerApi.ts): `uploadRun` refuses until then, before anything is read or
+ * compressed, whatever calls it.
  *
- * There is no token. The preview is served behind the owner gate, which put a session cookie on
- * this origin when the owner arrived from m3, and the request below is same-origin, so the browser
- * sends it. The server files the run under that account and no other.
+ * There is no token. The gate put a session cookie on this origin when the owner arrived from m3, and
+ * the request below is same-origin, so the browser sends it. The server files the run under that
+ * account and no other.
  */
-import { NoticeNotAcknowledged, noticeAcknowledged } from './previewNotice';
+import { ownerApi, sendGate } from './ownerApi';
+import { NoticeNotAcknowledged, syncAllowed } from './previewNotice';
 
 /** Where the run went, and how big it was once compressed. */
 export interface UploadResult {
@@ -59,7 +61,7 @@ export class UploadError extends Error {
         super(message);
         this.name = 'UploadError';
     }
-    /** 401: the owner's session has gone. The capture is still on this phone. */
+    /** 401: the owner's session has gone, or there never was one. The capture is still on this phone. */
     get expired(): boolean { return this.status === 401; }
     /** 413: the row would be more than the database takes. Sending again will not change that. */
     get tooLarge(): boolean { return this.status === 413; }
@@ -109,9 +111,12 @@ export async function uploadRun(
     log: readonly string[],
     facts: RunFacts,
 ): Promise<UploadResult> {
-    // First, before anything is read or compressed: the control is behind the notice anyway, and
-    // this is the code, not the screen, saying that a run cannot leave before it is confirmed.
-    if (!noticeAcknowledged()) throw new NoticeNotAcknowledged();
+    // First, before anything is read or compressed: the control is behind the notice and a sign-in
+    // anyway, and this is the code, not the screen, saying that a run cannot leave without either.
+    if (!syncAllowed()) throw new NoticeNotAcknowledged();
+    const state = await sendGate();
+    if (state === 'expired') throw new UploadError('Not signed in, so nothing was sent.', 401);
+    if (state !== 'active') throw new UploadError('The sign-in could not be confirmed, so nothing was sent.', 0);
     if (!uploadSupported()) throw new Error('This browser cannot gzip, so there is nothing to send.');
 
     const [imageGz, logGz] = await Promise.all([
@@ -119,23 +124,19 @@ export async function uploadRun(
         gzip(new TextEncoder().encode(log.join('\n'))),
     ]);
 
-    const response = await fetch('/api/runs', {
+    const r = await ownerApi<UploadResult & { error?: string }>('/api/runs', {
         method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
+        body: {
             ...facts,
             id: runId(facts),
             userAgent: typeof navigator === 'undefined' ? undefined : navigator.userAgent,
             imageGz: base64(imageGz),
             logGz: base64(logGz),
-        }),
+        },
     });
-    if (response.ok) return await response.json() as UploadResult;
-
-    const detail = await response.json().catch(() => ({})) as { error?: string };
-    throw new UploadError(detail.error ?? `Upload failed (${response.status}).`, response.status);
+    if (r.ok && r.data) return r.data;
+    const status = r.expired ? 401 : r.status;
+    throw new UploadError(r.data?.error ?? `Upload failed (${status}).`, status);
 }
 
 /**

@@ -113,22 +113,31 @@ describe('sending a run', () => {
     const FACTS = { label: 'test', createdAt: 1_700_000_000_000 };
 
     let realFetch: typeof globalThis.fetch;
-    // A browser where the owner has confirmed the preview's first-run notice: before that nothing
+    // The ACW build, in a browser where the first-run dialog has been answered: before that nothing
     // is sent at all (previewNotice.test.ts).
     beforeEach(() => {
         realFetch = globalThis.fetch;
+        (globalThis as { document?: unknown }).document = {
+            querySelector: () => ({ getAttribute: () => 'preview' }),
+        };
         (globalThis as { localStorage?: unknown }).localStorage = {
-            getItem: (key: string) => (key === 'preview-notice:v1' ? '2026-09-24T00:00:00.000Z' : null),
+            getItem: (key: string) => (['preview-notice:v2', 'disclaimer:v1'].includes(key) ? '2026-12-02T00:00:00.000Z' : null),
+            setItem: () => {},
         };
     });
     afterEach(() => {
         globalThis.fetch = realFetch;
         delete (globalThis as { localStorage?: unknown }).localStorage;
+        delete (globalThis as { document?: unknown }).document;
     });
 
+    /** A server that answers `status`, behind a gate that says this browser is signed in. */
     function server(status: number, body: unknown) {
         const seen: RequestInit[] = [];
-        globalThis.fetch = (async (_url: string, init: RequestInit) => {
+        globalThis.fetch = (async (url: string, init: RequestInit) => {
+            if (url.startsWith('/_gate/status?')) {
+                return new Response(JSON.stringify({ state: 'active', account_label: 'owner-a' }), { status: 200 });
+            }
             seen.push(init);
             return new Response(JSON.stringify(body), { status });
         }) as unknown as typeof globalThis.fetch;

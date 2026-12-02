@@ -11,7 +11,7 @@ import {
     HARDWARE_WRITE_ENABLED, CENSORED_RANGE, VANOS_OFFSETS,
     type BootloaderReport, type EncodingChecksumReport, type PatchedBootloader, type Processor,
 } from 'dme-flash';
-import { Card, Choice, Readout, Warning } from './components';
+import { Card, Choice, Readout, SubAction, Warning } from './components';
 import type {
     SpDatenSet, SpDatenVariant, VariantChoice, PatchedProgram, ProgramEdit,
 } from 'dme-flash';
@@ -263,6 +263,7 @@ export function PlanStep(
     {
         stages, next, blocked, spDaten, variant, onVariant,
         programChoice = 'factory', patchedProgram, onProgramChoice,
+        bundled = null, patchedNeedsSignIn = false, onOwnFiles, onOwnPatched,
     }:
     {
         stages: readonly JobStage[]; next: JobStage | null; blocked: boolean;
@@ -271,6 +272,12 @@ export function PlanStep(
         programChoice?: ProgramChoice;
         patchedProgram?: PatchedProgram | null;
         onProgramChoice?: ((choice: ProgramChoice) => void) | undefined;
+        /** Why the bundled SP-DATEN is not here: for signed-in owners only, or it could not be loaded. */
+        bundled?: 'sign-in' | 'failed' | null;
+        /** The bundled patched program was asked for and is for signed-in owners only. */
+        patchedNeedsSignIn?: boolean;
+        onOwnFiles?: (() => void) | undefined;
+        onOwnPatched?: (() => void) | undefined;
     },
 ): ReactNode {
     const c = t();
@@ -345,6 +352,9 @@ export function PlanStep(
                         selected={programChoice === 'patched'}
                         onSelect={() => onProgramChoice?.('patched')}
                     />
+                    {patchedNeedsSignIn && !patchedProgram && (
+                        <OwnFiles text={c.programPatchedNeedsSignIn} onChoose={onOwnPatched} />
+                    )}
                     {programChoice === 'patched' && (
                         <Warning title={c.programPatchedWarnTitle}>{c.programPatchedWarn}</Warning>
                     )}
@@ -360,8 +370,16 @@ export function PlanStep(
                         {c.programSourceTitle}
                     </span>
                     <p className="text-[10px] leading-[1.6] text-slate-500">{c.programSourceWhy}</p>
-                    {!spDaten && (
+                    {!spDaten && !bundled && (
                         <p className="text-[10px] leading-[1.6] text-slate-500">{c.programNeedsSource}</p>
+                    )}
+                    {/* The way on without a sign-in, or without the network: the reader's own copy of
+                        the same files, read by the same code. It stays up until a set is complete. */}
+                    {bundled && !(spDaten?.program && spDaten.variants.length > 0) && (
+                        <OwnFiles
+                            text={bundled === 'sign-in' ? c.programNeedsSignIn : c.programLoadFailed}
+                            onChoose={onOwnFiles}
+                        />
                     )}
                     {spDaten && spDaten.variants.length === 0 && (
                         <p className="text-[10px] leading-[1.6] text-red-400">{c.programNoVariants}</p>
@@ -390,6 +408,16 @@ export function PlanStep(
 }
 
 // -------------------------------------------------------------------------------------------
+
+/** What a reader without the bundled files can do instead: hand over their own copy of them. */
+function OwnFiles({ text, onChoose }: { text: string; onChoose: (() => void) | undefined }): ReactNode {
+    return (
+        <div className="rounded-lg bg-slate-900 p-3">
+            <p className="text-[10px] leading-[1.6] text-slate-300">{text}</p>
+            <div className="-mb-2 -ml-3 mt-1"><SubAction label={t().programOwnFiles} onClick={() => onChoose?.()} /></div>
+        </div>
+    );
+}
 
 /**
  * How far each cam moves if the answer is wrong, in degrees KW.

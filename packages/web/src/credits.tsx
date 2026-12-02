@@ -8,9 +8,8 @@ import { readSupporters } from './supporters';
  *
  * Named sources first, as in TUNER and MONITORING (tsunagi-m-chrome §4): each entry says what the
  * work was and what in this app rests on it, taken from THIRD-PARTY-NOTICES.md §2 and §4 - change
- * that file first, and this one follows it. Then the colophon, last and dim: MESH, linked from here
- * and nowhere else, and the people who bought MILE for this tool on MESH and agreed to be named,
- * most MILE first, names only.
+ * that file first, and this one follows it. Then the colophon, last and dim: MESH, and the people who
+ * carry it - the names m3 gives for this tool's line, names only.
  *
  * The names are written into the page at build time (scripts/inject-supporters.mjs, called from
  * the Vite plugin), so reading them is no request: the production build still makes none at all.
@@ -19,7 +18,7 @@ import { readSupporters } from './supporters';
  * Not a gate: ×, Escape and the scrim all close it. Laid out for the phone, like the notice.
  */
 
-const MESH: Record<Lang, string> = {
+export const MESH: Record<Lang, string> = {
     ja: 'https://m3.tsunagi.app/mesh',
     en: 'https://m3.tsunagi.app/en/mesh',
 };
@@ -57,7 +56,7 @@ const COPY = {
         meshTail: 'に。',
         supportersLead: 'このツールを支えてくださっている方々',
         supportersOthers: 'ほか、名前を出さずに支えてくださっている方々',
-        supportersAsOf: (date: string) => `${date} 時点・MILE の多い順`,
+        supportersAsOf: (date: string) => `${date} 時点`,
     },
     en: {
         open: 'Credits & attribution',
@@ -91,7 +90,7 @@ const COPY = {
         meshTail: '.',
         supportersLead: 'Carried by',
         supportersOthers: '…and others who chose not to be named',
-        supportersAsOf: (date: string) => `As of ${date}, most MILE first`,
+        supportersAsOf: (date: string) => `As of ${date}`,
     },
 } as const;
 

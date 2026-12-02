@@ -50,6 +50,7 @@ import {
 } from './usb';
 import { linkBlock } from './platform';
 import { UploadError, uploadRun, uploadSupported } from './upload';
+import { signedInBefore } from './ownerApi';
 import {
     canSync, buildLabel, currentGate, recordDiagnostic, flushDiagnostics, reauthHref,
     listRuns, listDiagnostics, deleteRun, deleteDiagnostic, fetchRunPart, fetchDiagnosticLog, cloudFilename,
@@ -58,8 +59,8 @@ import {
 } from './sync';
 import { CloudPanel, PreviewNotice, PrivacyHeaderLink, when } from './cloud';
 import { CreditsButton, CreditsDialog } from './credits';
-import { acknowledgeNotice, noticeAcknowledged, noticeRequired } from './previewNotice';
-import { BUILD_ID, applyUpdate, isInstalled, setLinkBusy } from './pwa';
+import { acknowledgeNotice, noticeRequired, syncAllowed } from './previewNotice';
+import { BUILD_ID, applyUpdate, isInstalled, keepOwnerFiles, setLinkBusy } from './pwa';
 import { CLOCK_RETRY_MS, claimAutoReauth, probeGate, reauthMove } from './reauth';
 import { bundledNames } from '../bundled-files.mjs';
 
@@ -171,7 +172,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     /**
      * The owner gate's view of this browser (preview only). `unknown` - offline, m3 down - is not
      * `expired`: the app works on and offers nothing, rather than sending anyone to a sign-in page
-     * that cannot load.
+     * that cannot load. `expired` is not signed in - lapsed, or never: the build is open to everyone
+     * (GATE_MODE=open), so for most readers it is simply how it is (`signedOut` tells the two apart).
      */
     const [gate, setGate] = useState<{ state: GateState; label: string | null }>({ state: 'unknown', label: null });
     /**
@@ -204,6 +206,15 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const [programChoice, setProgramChoice] = useState<'factory' | 'patched'>('factory');
     const [patchedProgram, setPatchedProgram] = useState<PatchedProgram | null>(null);
+    /**
+     * Why the bundled files are not here, when they are not. They are served to signed-in owners only
+     * (functions/_middleware.ts), and a 401 is "sign in, or use your own", not a fault. Also what stops
+     * the effect below from asking again on every render.
+     */
+    const [bundled, setBundled] = useState<'sign-in' | 'failed' | null>(null);
+    const [patchedNeedsSignIn, setPatchedNeedsSignIn] = useState(false);
+    /** The bootloader reference is asked for once per session, whatever the answer. */
+    const sa0Asked = useRef(false);
     const [cslSa0, setCslSa0] = useState<Uint8Array | null>(null);
 
     /**
@@ -257,14 +268,15 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const preview = useMemo(() => canSync(), []);
     /**
-     * What this build is called - WORKS for the owners' build, '' in production - for the header
+     * What this build is called - ACW for the owners' build, '' in production - for the header
      * badge. Its own meta rather than the variant upper-cased: the name is a display decision
      * (vite.config.ts `BUILD_LABEL`), and nothing that decides behaviour reads it.
      */
     const label = useMemo(() => buildLabel(), []);
 
     /**
-     * The preview's first-run notice - what it sends, and why - open until the owner confirms it.
+     * The ACW build's first-run dialog - the disclaimer, and what is sent and why - open until it is
+     * answered, whether or not anyone is signed in.
      *
      * While it is open the app behind it is `inert`: nothing there can be tapped, focused or read
      * out, which a scrim alone does not promise. The sends hold back on their own as well
@@ -273,8 +285,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const [noticeOpen, setNoticeOpen] = useState(noticeRequired);
     const [creditsOpen, setCreditsOpen] = useState(false);
-    const confirmNotice = useCallback(() => {
-        acknowledgeNotice();
+    const confirmNotice = useCallback((dontShowAgain: boolean) => {
+        acknowledgeNotice(dontShowAgain);
         setNoticeOpen(false);
     }, []);
 
@@ -1072,9 +1084,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      * notice about an upload rather than anything about the DME.
      */
     const uploadSession = useCallback(async () => {
-        // Nothing to do, rather than a refusal to report, before the notice is confirmed: the
+        // Nothing to do, rather than a refusal to report, before the notice is answered: the
         // control is behind it, and `uploadRun` would refuse anyway (previewNotice.ts).
-        if (!backup || !noticeAcknowledged()) return;
+        if (!backup || !syncAllowed()) return;
         setNotice(null);
         setBusy({ phase: 'UPLOAD', done: 0, total: 1 });
         try {
@@ -1184,36 +1196,48 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             const manifest: string[] = BUNDLED_SP_DATEN;
             const read = await Promise.all(manifest.map(async (name) => {
                 const response = await fetch(`/spdaten/${name}`);
+                if (response.status === 401) throw new NeedsSignIn(name);
                 if (!response.ok) throw new Error(`${name}: ${response.status}`);
                 return { name, bytes: new Uint8Array(await response.arrayBuffer()) };
             }));
             ingestSpDaten(read, 'bundled');
         } catch (error) {
+            if (error instanceof NeedsSignIn) {
+                setBundled('sign-in');
+                log('SP-DATEN (bundled) is for signed-in owners; choose your own files to go on');
+                return;
+            }
+            setBundled('failed');
             setNotice({ kind: 'error', text: message(error) });
             report('SP-DATEN', error);
         } finally {
             setBusy(null);
         }
-    }, [ingestSpDaten, report]);
+    }, [ingestSpDaten, log, report]);
 
     /**
-     * Read the community-patched program and prove it is the patch this tool knows.
+     * Read the community-patched program - the bundled one, or the reader's own copy - and prove it is
+     * the patch this tool knows.
      *
      * Verification needs the factory program, so this can only run once SP-DATEN is loaded - and
      * that is the point: what gets checked is the DIFFERENCE between the two files, which is the
      * only part of the patched program that is not BMW's. A file that fails goes nowhere; the
      * choice snaps back to the factory program so that a refusal cannot read as an acceptance.
      */
-    const loadPatchedProgram = useCallback(async () => {
+    const loadPatchedProgram = useCallback(async (own?: File) => {
         if (!spDaten?.program) return;
         setBusy({ phase: 'PATCH', done: 0, total: 1 });
         try {
-            const response = await fetch(`/program/${BUNDLED_PATCHED_PROGRAM}`);
-            if (!response.ok) throw new Error(`${BUNDLED_PATCHED_PROGRAM}: ${response.status}`);
+            let bytes: ArrayBuffer;
+            if (own) bytes = await own.arrayBuffer();
+            else {
+                const response = await fetch(`/program/${BUNDLED_PATCHED_PROGRAM}`);
+                if (response.status === 401) throw new NeedsSignIn(BUNDLED_PATCHED_PROGRAM);
+                if (!response.ok) throw new Error(`${BUNDLED_PATCHED_PROGRAM}: ${response.status}`);
+                bytes = await response.arrayBuffer();
+            }
             const verified = readPatchedProgram(
-                BUNDLED_PATCHED_PROGRAM,
-                new Uint8Array(await response.arrayBuffer()),
-                spDaten.program);
+                own?.name ?? BUNDLED_PATCHED_PROGRAM, new Uint8Array(bytes), spDaten.program);
             setPatchedProgram(verified);
             setProgramChoice('patched');
             setNotice(null);
@@ -1225,6 +1249,11 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         } catch (error) {
             setPatchedProgram(null);
             setProgramChoice('factory');
+            if (error instanceof NeedsSignIn) {
+                setPatchedNeedsSignIn(true);
+                log('PROGRAM patch (bundled) is for signed-in owners; the factory program stands');
+                return;
+            }
             setNotice({ kind: 'error', text: message(error) });
             log(`PROGRAM patch REFUSED: ${message(error)}`);
             report('PATCH', error);
@@ -1238,12 +1267,19 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      *
      * A failure here is not fatal and must not be: `patchToCsl` without a reference is the
      * behaviour this tool had all along, and it still produces a correct sector for every car
-     * whose own SA0 is intact. What is lost is the check, so it is logged rather than swallowed.
+     * whose own SA0 is intact. What is lost is the check, so it is logged rather than swallowed. It is
+     * also what a reader without a sign-in gets: the file is BMW's, and served to owners only. Asked
+     * for once - the effect below runs again on every progress tick.
      */
     const loadCslSa0 = useCallback(async () => {
-        if (cslSa0) return;
+        if (cslSa0 || sa0Asked.current) return;
+        sa0Asked.current = true;
         try {
             const response = await fetch(`/bootloader/${BUNDLED_CSL_SA0}`);
+            if (response.status === 401) {
+                log('SA0 reference is for signed-in owners; deriving from this ECU only');
+                return;
+            }
             if (!response.ok) throw new Error(`${BUNDLED_CSL_SA0}: ${response.status}`);
             const bytes = new Uint8Array(await response.arrayBuffer());
             setCslSa0(bytes);
@@ -1266,9 +1302,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     // Fetched when the program stage becomes the one in front of the operator, not at launch:
     // the two bootloader stages have no use for it, and the offline copy is already on the device.
     useEffect(() => {
-        if (stage?.kind === 'program' && !spDaten && !busy) void loadBundledSpDaten();
-        if ((stage?.kind === 'bootloader' || stage?.kind === 'probe') && !cslSa0) void loadCslSa0();
-    }, [stage, spDaten, busy, loadBundledSpDaten, cslSa0, loadCslSa0]);
+        if (stage?.kind === 'program' && !spDaten && !busy && !bundled) void loadBundledSpDaten();
+        if (connected && (stage?.kind === 'bootloader' || stage?.kind === 'probe') && !cslSa0) void loadCslSa0();
+    }, [connected, stage, spDaten, busy, bundled, loadBundledSpDaten, cslSa0, loadCslSa0]);
 
     /**
      * Tear the workspace down, whichever kind of link it was.
@@ -1293,6 +1329,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         setVariant(null);
         setPatchedProgram(null);
         setProgramChoice('factory');
+        setBundled(null);
+        setPatchedNeedsSignIn(false);
+        sa0Asked.current = false;
         setPatch({});
         setProgramDone(false);
         setProbeDone(false);
@@ -1310,6 +1349,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     useEffect(() => () => { void linkRef.current?.close(); }, []);
 
     // --- SYNC (preview only) -----------------------------------------------------------------
+
+    /** Not signed in: never on this device, or lapsed. Null while the gate says who it is, or nothing. */
+    const signedOut = preview && gate.state === 'expired' ? (signedInBefore() ? 'lapsed' : 'never') : null;
 
     // The gate's view, asked on launch and again whenever the network comes back. Never in
     // production: `currentGate` returns without a request there, but the listener is not added
@@ -1342,16 +1384,22 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     }, []);
 
     useEffect(() => {
-        if (preview && gate.state === 'expired' && online) askGateClock();
-    }, [preview, gate.state, online, askGateClock]);
+        if (signedOut === 'lapsed' && online) askGateClock();
+    }, [signedOut, online, askGateClock]);
 
     // While the clock is out, again every minute: a head unit sets its own clock a while after it
     // boots, and the sign-in goes by itself once it has.
     useEffect(() => {
-        if (!preview || gate.state !== 'expired' || !online || gateClock !== false) return;
+        if (signedOut !== 'lapsed' || !online || gateClock !== false) return;
         const timer = window.setInterval(askGateClock, CLOCK_RETRY_MS);
         return () => window.clearInterval(timer);
-    }, [preview, gate.state, online, gateClock, askGateClock]);
+    }, [signedOut, online, gateClock, askGateClock]);
+
+    // The files for owners, once the gate has said this is one: kept for the garage with no signal,
+    // which a build installed before the sign-in did without (pwa.ts).
+    useEffect(() => {
+        if (preview && gate.state === 'active') keepOwnerFiles();
+    }, [preview, gate.state]);
 
     /** The panel is on the first screen, with nothing connected - see cloud.tsx for why there. */
     const showCloud = preview && step === 'LINK' && !connected;
@@ -1412,7 +1460,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     const unsaved = backup !== null || events.length > 1;
     const signIn = reauthMove({
         preview,
-        lapsed: gate.state === 'expired',
+        // Never signed in is not a lapse: nothing is said, and the app never leaves for a sign-in.
+        lapsed: signedOut === 'lapsed',
         clockOk: gateClock,
         online,
         connected,
@@ -1672,7 +1721,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                     "which version is on that phone" is on the phone rather than in a changelog. */}
                 <div className="ml-3 flex shrink-0 flex-col items-end gap-0.5 leading-none">
                     {/* Which build this is, once inside it: the manifest's name shows only on the
-                        way in. WORKS on the owners' build, nothing in production. A <span>, not a
+                        way in. ACW on the owners' build, nothing in production. A <span>, not a
                         control - it says which URL this is and switches nothing. Amber, "not the
                         release". Narrower than the build id under it, so the column, and with it
                         the wordmark, keeps its width. */}
@@ -1743,6 +1792,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                 {step === 'LINK' && <LinkStep blocked={blocked} installed={installed} />}
                 {showCloud && (
                     <CloudPanel
+                        signedOut={signedOut}
+                        onSignIn={signedOut === 'never' && online && !busy ? reauth : null}
                         account={gate.label}
                         runs={cloud.runs}
                         errors={cloud.errors}
@@ -1790,6 +1841,10 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                         variant={variant}
                         programChoice={programChoice}
                         patchedProgram={patchedProgram}
+                        bundled={bundled}
+                        patchedNeedsSignIn={patchedNeedsSignIn}
+                        onOwnFiles={() => document.getElementById('load-program')?.click()}
+                        onOwnPatched={() => document.getElementById('load-patched')?.click()}
                         onProgramChoice={(choice) => {
                             if (choice === 'factory') {
                                 setProgramChoice('factory');
@@ -1872,8 +1927,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                         {events.length > 0 && (
                             <SubAction label={c.saveLog} onClick={() => downloadLog(events, logFilename(new Date(), practice))} />
                         )}
-                        {backup && preview && uploadSupported() && (
-                            <SubAction label={c.uploadRun} onClick={() => void uploadSession()} />
+                        {backup && preview && uploadSupported() && (signedOut
+                            ? <p className="py-3 text-[10px] leading-[1.6] text-slate-500">{c.signInForUpload}</p>
+                            : <SubAction label={c.uploadRun} onClick={() => void uploadSession()} />
                         )}
                     </div>
                 )}
@@ -1929,10 +1985,19 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             <input
                 id="load-program"
                 type="file"
-                accept=".0PA,.0DA"
+                // Extensions for a desktop picker, broad types for Android's, which greys out any file whose
+                // provider calls it something else. What is really in it is checked after it is read.
+                accept=".0PA,.0DA,text/plain,application/octet-stream"
                 className="hidden"
                 multiple
                 onChange={(e) => { const f = e.target.files; if (f && f.length) void loadSpDatenFiles(f); }}
+            />
+            <input
+                id="load-patched"
+                type="file"
+                accept=".bin,application/octet-stream"
+                className="hidden"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadPatchedProgram(f); }}
             />
             <input
                 id="load-backup"
@@ -1947,6 +2012,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         </>
     );
 }
+
+/** A bundled file answered 401: it is for signed-in owners, and that is not a fault to report. */
+class NeedsSignIn extends Error {}
 
 function message(error: unknown): string {
     return error instanceof Error ? error.message : t().unknownError;

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REQUIRED_BINARIES } from './bundled-files.mjs';
+import { BUNDLED_DIRS, REQUIRED_BINARIES } from './bundled-files.mjs';
 import { strayBundledFiles } from './bundled-files-check.mjs';
 import { asOf, injectIntoHtml, meshProject, readSupporters } from '../../scripts/inject-supporters.mjs';
 
@@ -61,16 +61,16 @@ const VARIANT = (process.env.M_VARIANT ?? '').trim().toLowerCase();
 /**
  * What each non-production build is CALLED, which is a different thing from what it is.
  *
- * The owners' build is the `preview` variant and is called WORKS, by the operator's decision
- * (2026-09-25): the name casts the owners who bought MILE as a works team - members of the maker's
- * own development team. Display only - the manifest's names, the apple title, and `<meta name="app-label">`,
- * which the header badge reads. Nothing that decides what a build does reads the label; the variant
- * stays `preview` everywhere code compares it.
+ * The owners' build is the `preview` variant and is called ACW - AGENTS Co-WORKS - by the operator's
+ * decision (2026-12-02): open to everyone, with the AI features for those signed in. Display only -
+ * the manifest's names, the apple title, and `<meta name="app-label">`, which the header badge reads.
+ * Nothing that decides what a build does reads the label; the variant stays `preview` everywhere code
+ * compares it.
  *
  * The table is also the list of variants: any other M_VARIANT fails the build, rather than
  * shipping under a name nobody chose.
  */
-const BUILD_LABEL = { preview: 'WORKS', staging: 'STAGING' } as const;
+const BUILD_LABEL = { preview: 'ACW', staging: 'STAGING' } as const;
 const isVariant = (v: string): v is keyof typeof BUILD_LABEL => Object.hasOwn(BUILD_LABEL, v);
 if (VARIANT && !isVariant(VARIANT)) {
     throw new Error(`M_VARIANT must be empty (production) or one of ${Object.keys(BUILD_LABEL).join(', ')}, got "${VARIANT}"`);
@@ -162,7 +162,9 @@ const linkedIcons = (html: string): string[] =>
  *
  * All of them are precached: BMW's factory files (~645 KB gzipped) so the version choice works in
  * a garage with no signal, and the community-patched program and the bootloader on the same
- * argument - the operator who wants them is standing at the car, not choosing them at a desk.
+ * argument - the operator who wants them is standing at the car, not choosing them at a desk. The gate
+ * gives them to signed-in owners only; for everyone else the worker installs without them
+ * (sw-template.js).
  */
 function bundledBinaries(warn: (m: string) => void): string[] {
     const found: string[] = [];
@@ -306,6 +308,11 @@ function identityAndServiceWorker(): Plugin {
                 const middleware = readFileSync(here('../../functions/_middleware.ts'), 'utf8');
                 for (const p of ['/manifest.webmanifest', ...iconPaths]) {
                     if (!middleware.includes(`'${p}'`)) problems.push(`not in the gate's publicPaths: ${p}`);
+                }
+                // The gate is open: the files that are not ours are served to owners only, or not at all.
+                const ownerOnly = /OWNER_ONLY = \[([^\]]*)\]/.exec(middleware)?.[1] ?? '';
+                for (const dir of BUNDLED_DIRS) {
+                    if (!ownerOnly.includes(`'/${dir}/'`)) problems.push(`not in the gate's OWNER_ONLY: /${dir}/`);
                 }
             }
 

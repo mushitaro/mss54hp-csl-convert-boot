@@ -6,9 +6,11 @@
  * behaviour: **a stale build must never be what runs.** Those two pull in opposite directions, and
  * every choice below is where the line was drawn.
  *
- * It also lives behind the owner gate (functions/_middleware.ts), which answers a request without a
- * session with a redirect to m3 (a page load) or a 401 (anything else). Neither of those is ever
- * the app, and the rules below are written so that neither can be stored as it.
+ * It also lives behind the owner gate (functions/_middleware.ts). The gate is open to everyone now
+ * (GATE_MODE=open) and answers 401 only for the files that are for signed-in owners; closed, it
+ * answers a request without a session with a redirect to m3 (a page load) or a 401 (anything else).
+ * Neither of those is ever the app, and the rules below are written so that neither can be stored
+ * as it.
  *
  * ## The gate's own routes and the API are never touched
  *
@@ -23,9 +25,9 @@
  * locked, what the confirm screen says. A phone that has been in a toolbox since March must not
  * quietly run March's rules. So a connected phone always gets the current build, and the cache is
  * the fallback for when the network cannot give it: no answer within NETWORK_TIMEOUT_MS, a redirect
- * (the gate sending an expired session to sign in), or anything but a 2xx. An owner whose session
- * lapsed in a garage still gets the app they installed; the app itself notices, says so, and goes
- * through the gate again - by itself when nothing would be lost (src/reauth.ts).
+ * (a closed gate sending an expired session to sign in), or anything but a 2xx. An owner whose
+ * session lapsed in a garage still gets the app they installed; the app itself notices and says so
+ * (src/reauth.ts).
  *
  * ## Hashed assets are cache-first, because they cannot go stale
  *
@@ -41,6 +43,10 @@
  * update out, and the build already installed stays exactly as it was. The check that matters most
  * is the type: Pages answers a missing file with the app's own index.html and a 200, so without it
  * a missing bootloader would be cached as a web page under `csl-sa0.bin`.
+ *
+ * One exception, and only to a 401: the BMW files and the bootloader are for signed-in owners, so for
+ * everyone else the build installs without them. A copy this device already had - from when it was
+ * signed in - is carried into the new build, so an owner whose sign-in lapsed keeps the offline set.
  *
  * ## Nothing moves while the cable is in use
  *
@@ -132,13 +138,19 @@ async function precache() {
             : key.endsWith('.html') ? key.slice(0, -'.html'.length) : key;
         const response = await fetch(from, { cache: 'reload', credentials: 'same-origin' });
         if (!acceptable(key, response)) {
+            if (BINARY.test(key) && response.status === 401) {
+                // Let go of its connection: an unread answer keeps it, and over HTTP/1.1 there are six.
+                await response.body?.cancel();
+                const kept = await caches.match(key, { ignoreVary: true });
+                return kept ? [key, kept] : null;
+            }
             throw new Error(`precache refused ${key}: ${response.status} ${response.type} ${response.headers.get('content-type')}`);
         }
         return [key, response];
     }));
     const cache = await caches.open(CACHE);
     try {
-        await Promise.all(fetched.map(([key, response]) => cache.put(key, response)));
+        await Promise.all(fetched.filter(Boolean).map(([key, response]) => cache.put(key, response)));
     } catch (error) {
         // A half-written cache under this build's name would be served as if it were whole.
         await caches.delete(CACHE);
