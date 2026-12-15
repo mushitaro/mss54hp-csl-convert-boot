@@ -30,7 +30,8 @@ const BUILD_ID = `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}Z
  *
  * Written into `<meta name="build-id">`, which is what a deployment is checked against: the preview
  * may only serve source that is public, and the sha is how anyone can find that source. Untracked
- * files do not count as dirty - the agent notes (CLAUDE.md, .claude/) never are tracked.
+ * files do not count as dirty - .claude/ (agent configuration) is never tracked. AGENTS.md and
+ * CLAUDE.md are, and an uncommitted edit to them counts like any other.
  */
 function sourceStamp(): string {
     const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
