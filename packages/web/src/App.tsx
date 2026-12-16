@@ -36,7 +36,7 @@ import {
 import { assemble } from '../../dme-flash/src/emulator/asm68k';
 import replaceSource from '../../../tools/loader/replace.s?raw';
 import probeSource from '../../../tools/loader/probe.s?raw';
-import { Led, Wordmark, Notice, Hub, SubActions, SubAction, Progress, EventLog, type HubConfig, type LinkState, type NoticeKind } from './components';
+import { Led, Wordmark, Notice, Hub, SubActions, SubAction, Progress, EventLog, useEdgeFade, type HubConfig, type LinkState, type NoticeKind } from './components';
 import { SETUP_STEPS, isSetupStep, stageSteps, walkOrder, type StepId } from './wizard';
 import { useScreenWakeLock } from './wakeLock';
 import {
@@ -1688,6 +1688,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      * is worth an erase. An estimate that flatters the slow option biases the decision it exists
      * to inform.
      */
+    // The guide's overflow cue: its edge fades where there is more to scroll to (components.tsx).
+    const [guideRef, guideFade] = useEdgeFade();
+
     const estimates = useMemo(() => ({
         slow: 2 * estimateRead(FULL_IMAGE_LENGTH, 9600).seconds,
         fast: 2 * estimateRead(FULL_IMAGE_LENGTH, FAST_READ_BAUD).seconds,
@@ -1788,7 +1791,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             <div className="flex min-h-0 flex-1 flex-col">
             {/* The question. The only scrolling region. */}
             {/* A new step starts at its heading, not at the previous step's scrolled log. */}
-            <div key={`${step}:${stage?.id ?? ''}`} data-guide className="min-h-0 flex-1 overflow-y-auto">
+            <div key={`${step}:${stage?.id ?? ''}`} ref={guideRef} style={guideFade} data-guide className="min-h-0 flex-1 overflow-y-auto">
                 {step === 'LINK' && <LinkStep blocked={blocked} installed={installed} />}
                 {showCloud && (
                     <CloudPanel
