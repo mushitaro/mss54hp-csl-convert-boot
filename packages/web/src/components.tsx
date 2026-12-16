@@ -63,10 +63,13 @@ export function Led({ state }: { state: LinkState }): ReactNode {
  * 4.7em measured at both sizes (51.7px at 11px, 45.6px at 10px, Inter bold), reserved as 5em. Not
  * a flex row: flex items are blocks, and the heading's innerText would become
  * "MSS54HP CSL CONVERT\n /// BOOT" (measured in Chrome) where it is the name on one line now.
+ * `flex-1` because the percentage needs a width that is the header's room, not the heading's own
+ * max-content: sized to its content, the heading was 0.3em short of the reserve and truncated
+ * the target on a desk with room to spare ("MSS54HP CSL CONV… /// BOOT" at 1024, measured).
  */
 export function Wordmark(): ReactNode {
     return (
-        <h1 className="min-w-0 overflow-hidden whitespace-nowrap text-[11px] font-bold uppercase tracking-wider text-slate-200 min-[900px]:text-[10px] min-[900px]:tracking-wide">
+        <h1 className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[11px] font-bold uppercase tracking-wider text-slate-200 min-[900px]:text-[10px] min-[900px]:tracking-wide">
             <span className="inline-block max-w-[calc(100%-5em)] truncate align-top">MSS54HP CSL CONVERT</span>{' '}
             <TripleSlash />{' '}
             <span className="text-slate-400">BOOT</span>
