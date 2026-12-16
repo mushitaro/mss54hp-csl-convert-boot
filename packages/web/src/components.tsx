@@ -11,7 +11,7 @@
  * Everything else follows the system: fixed heights so nothing reflows, `transition` and never
  * `transition-all`, one colour one meaning, mono for machine data and sans for chrome.
  */
-import type { ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 
 // -------------------------------------------------------------------------------------------
@@ -49,11 +49,25 @@ export function Led({ state }: { state: LinkState }): ReactNode {
  * at 430px the widest tracking pushes BOOT off the end. The heading's authority comes from being
  * bold, uppercase and tracked at all; losing the last word to prove a point about letter-spacing
  * would be the wrong trade.
+ *
+ * BOOT is the word that says which tool this is, so it is the one that never gives way. Until
+ * 2026-12-16 the whole heading truncated from the end, and a 390px phone with PRACTICE and ACW in
+ * the header read "MSS54HP CSL CONVERT /// BO…". Now the target, MSS54HP CSL CONVERT, is the part
+ * that yields: "MSS54HP CSL CONV… /// BOOT". The same in TUNER and MONITORING, whose role words
+ * were cut the same way.
+ *
+ * Below 900px the heading is 11px on 0.05em, the family's phone wordmark (TUNER, MONITORING); from
+ * 900 it stays as it was, because this app is the same 430px column on a desk.
+ *
+ * The target is an inline-block that may take the heading's width less what ` /// BOOT` needs:
+ * 4.7em measured at both sizes (51.7px at 11px, 45.6px at 10px, Inter bold), reserved as 5em. Not
+ * a flex row: flex items are blocks, and the heading's innerText would become
+ * "MSS54HP CSL CONVERT\n /// BOOT" (measured in Chrome) where it is the name on one line now.
  */
 export function Wordmark(): ReactNode {
     return (
-        <h1 className="truncate text-[10px] font-bold uppercase tracking-wide text-slate-200">
-            MSS54HP CSL CONVERT{' '}
+        <h1 className="min-w-0 overflow-hidden whitespace-nowrap text-[11px] font-bold uppercase tracking-wider text-slate-200 min-[900px]:text-[10px] min-[900px]:tracking-wide">
+            <span className="inline-block max-w-[calc(100%-5em)] truncate align-top">MSS54HP CSL CONVERT</span>{' '}
             <TripleSlash />{' '}
             <span className="text-slate-400">BOOT</span>
         </h1>
@@ -74,6 +88,63 @@ export function TripleSlash(): ReactNode {
             <span className="text-red-500">/</span>
         </span>
     );
+}
+
+// -------------------------------------------------------------------------------------------
+// Overflow cue for the one scrolling region
+// -------------------------------------------------------------------------------------------
+
+/** How far the fade reaches into the region: more than one 10px line at 1.6 (16px). */
+const EDGE_FADE = 28;
+
+/**
+ * Fades the edge of a scrolling region that still has more beyond it, and only that edge
+ * (tsunagi-m-design §5.7).
+ *
+ * The guide is the app's only scrolling region, and its bottom edge meets the control band's
+ * notice slot, which is empty most of the time and the same black. So wherever the scroll stopped,
+ * a line of text was cut through the middle of its glyphs against nothing - on the program stage
+ * the note "プログラムの段は…" read as half a line on a 390px phone (measured 2026-12-16: the
+ * guide is 476px tall there and its content 815px), and on the desk it did the same to the row
+ * below it. A phone draws no scrollbar until you scroll, and this app hides the bar anyway. Now the
+ * line at the edge fades out instead of being sliced, which is the cue that there is more.
+ *
+ * Tracked on scroll, on resize of the region and of what is in it (the log grows, a stage swaps its
+ * text), and once the webfont has landed, which changes the height without any of those. A 1px
+ * margin at each end, because a fractional height can leave `scrollTop` a hair short of its max.
+ *
+ * A callback ref rather than a ref object: the guide is keyed by step and remounts, and the
+ * observers have to follow the new element.
+ */
+export function useEdgeFade(): [(el: HTMLElement | null) => void, CSSProperties | undefined] {
+    const [el, setEl] = useState<HTMLElement | null>(null);
+    const [edges, setEdges] = useState({ top: false, bottom: false });
+    useEffect(() => {
+        if (!el) return;
+        const measure = () => {
+            const top = el.scrollTop > 1;
+            const bottom = el.scrollTop < el.scrollHeight - el.clientHeight - 1;
+            setEdges((was) => (was.top === top && was.bottom === bottom ? was : { top, bottom }));
+        };
+        el.addEventListener('scroll', measure, { passive: true });
+        // Observing calls back once at the start, which is the first measurement.
+        const resize = new ResizeObserver(measure);
+        const watch = () => { resize.observe(el); for (const child of el.children) resize.observe(child); };
+        watch();
+        const mutation = new MutationObserver(() => { watch(); measure(); });
+        mutation.observe(el, { childList: true, subtree: true, characterData: true });
+        void document.fonts?.ready.then(measure);
+        return () => {
+            el.removeEventListener('scroll', measure);
+            resize.disconnect();
+            mutation.disconnect();
+        };
+    }, [el]);
+    if (!edges.top && !edges.bottom) return [setEl, undefined];
+    const from = edges.top ? `transparent, #000 ${EDGE_FADE}px` : '#000';
+    const to = edges.bottom ? `#000 calc(100% - ${EDGE_FADE}px), transparent` : '#000';
+    const mask = `linear-gradient(to bottom, ${from}, ${to})`;
+    return [setEl, { maskImage: mask, WebkitMaskImage: mask }];
 }
 
 // -------------------------------------------------------------------------------------------
