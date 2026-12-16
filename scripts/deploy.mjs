@@ -14,8 +14,9 @@
 //   3. check-public-tree fails. The source of what is served is public; so must the tree be clean.
 //      And `npm run typecheck` fails - which includes functions/ against the Workers types, so a
 //      handler or D1 mistake in the owner-scoped API cannot ship on a green build alone.
-//   4. The working tree has changes (untracked CLAUDE.md and .claude/ aside - agent notes, never
-//      tracked). A build from uncommitted files serves source nobody can read.
+//   4. The working tree has changes (untracked .claude/ aside - agent configuration, never tracked;
+//      AGENTS.md and CLAUDE.md are tracked and count like any file). A build from uncommitted files
+//      serves source nobody can read.
 //   5. The source is not public. The preview may serve only source anyone can read: every build
 //      carries its sha in <meta name="build-id">, and that sha has to resolve on
 //      github.com/mushitaro/mss54hp-csl-convert-boot. So origin must BE that repository (any other
@@ -89,7 +90,7 @@ ok('typecheck, including functions/');
 const dirty = git('status', '--porcelain')
     .split('\n')
     .filter(Boolean)
-    .filter((l) => !/^\?\? (CLAUDE\.md|\.claude\/)/.test(l));
+    .filter((l) => !/^\?\? \.claude\//.test(l));
 if (dirty.length) refuse(`the working tree has changes; commit and push them first:\n  ${dirty.join('\n  ')}`);
 ok('working tree clean');
 
