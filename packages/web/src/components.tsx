@@ -107,7 +107,7 @@ const EDGE_FADE = 28;
  * The guide is the app's only scrolling region, and its bottom edge meets the control band's
  * notice slot, which is empty most of the time and the same black. So wherever the scroll stopped,
  * a line of text was cut through the middle of its glyphs against nothing - on the program stage
- * the note "プログラムの段は…" read as half a line on a 390px phone (measured 2026-12-16: the
+ * the note "プログラムの工程は…" read as half a line on a 390px phone (measured 2026-12-16: the
  * guide is 476px tall there and its content 815px), and on the desk it did the same to the row
  * below it. A phone draws no scrollbar until you scroll, and this app hides the bar anyway. Now the
  * line at the edge fades out instead of being sliced, which is the cue that there is more.

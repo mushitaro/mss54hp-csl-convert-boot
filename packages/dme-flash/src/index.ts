@@ -42,6 +42,7 @@ export * from './blLoader';
 export * from './blReplace';
 export * from './blExecute';
 export * from './flashExecute';
+export * from './calibrationRestore';
 export * from './fastEntry';
 
 // --- protocol -------------------------------------------------------------------------------

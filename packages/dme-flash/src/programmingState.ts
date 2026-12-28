@@ -28,3 +28,17 @@ export function requireProgrammingCounter(bytes: Uint8Array, kind: 'program' | '
     }
     return state;
 }
+
+/**
+ * The least counter room either processor may have for FAST ENTRY to be taken.
+ *
+ * FAST ENTRY ends in Finish, and is only ever taken on a DME in normal mode: part-way through a
+ * conversion `enterFastRead` declines it by the mode the counter shows, because the master either
+ * refuses that Finish or pays counter words for it (docs/fast-entry.md). What is left for this
+ * number to cover is the cost of FAST ENTRY from normal mode, which the simulated DME puts at
+ * nothing and which has not been measured on the real resident code.
+ *
+ * Twelve leaves ten - what the first stage asks of a DME in normal mode - if that cost turns out
+ * to be as much as two.
+ */
+export const FAST_ENTRY_COUNTER_MINIMUM = 12;

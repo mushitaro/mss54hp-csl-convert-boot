@@ -15,15 +15,18 @@
 ;
 ;  ## Entry state, from 0x1BDE
 ;
-;  Interrupts masked, all on-chip modules freshly RESET, SRAM and TPURAM
-;  disabled, ports all inputs, chip selects at reset values, A7 unreliable,
-;  VBR = 0.
+;  The reset handler reaches this before it has configured anything, so every
+;  register is at its power-on value whatever the RESET instruction does or
+;  does not reset: interrupts masked, SRAM and TPURAM disabled, pins in their
+;  reset functions, chip selects at reset values, A7 = 0, VBR = 0.
 ;
 ;  ## Order of operations, and why it is this order
 ;
-;      1  set up the machine          (proven separately by probe.s)
-;      2  move VBR to a RAM table     - SA0 is about to stop existing
-;      3  copy the flash routines to RAM
+;      1  set up the machine          (the same instructions as probe.s, which
+;                                      proves them first: pins, chip selects,
+;                                      RAM - see probe.s for why each is there)
+;      2  copy the flash routines to RAM
+;      3  move VBR to a RAM table     - SA0 is about to stop existing
 ;      4  CLEAR THE MAGIC             - disarm before anything destructive
 ;      5  validate staged image and master counter shape/capacity
 ;      6  erase SA0
@@ -38,6 +41,10 @@
 ;  BDM. Clearing the magic first means a refusal at step 5 leaves an ECU that
 ;  follows the resident diagnostic path in its existing programming mode.
 ;
+;  And if step 4 itself fails, this does not reset into the same loop: it
+;  hands over to the resident bootloader with the magic still set (`failopen`,
+;  explained in probe.s). Nothing has been erased at that point.
+;
 ;  From step 6 the ECU is committed: SA0 holds no reset vector until step 7
 ;  finishes, and the magic can no longer help because the magic check itself
 ;  lives in SA0. That window is irreducible. It is also short, needs no
@@ -51,18 +58,20 @@
 ;  which SR = $2700 does not mask - would fetch its vector from erased flash,
 ;  get $FFFFFFFF, and take a double bus fault. The CPU halts and the ECU is
 ;  gone. So before the erase, VBR points at a RAM table whose every entry is a
-;  halt loop in RAM. This avoids fetching an erased exception vector, but
-;  does NOT restore SA0. An exception after erase can still require BDM:
-;  the watchdog may reset into an incomplete bootloader.
+;  trampoline in RAM. Until the magic is confirmed cleared it leads to
+;  `failopen`; from then on it is a halt loop. This avoids fetching an erased
+;  exception vector, but does NOT restore SA0. An exception after erase can
+;  still require BDM: the watchdog may reset into an incomplete bootloader.
+;
+;  Retrying from the exception was considered and left out. An exception here
+;  means something is already wrong with the machine, and a retry would erase
+;  SA0 again on the word of registers that can no longer be trusted.
 ; ============================================================================
 
 ; ---- RAM layout ------------------------------------------------------------
 RAMBASE     equ     $00ffe000       ; SRAM array base, as the firmware sets it
 VECTORS     equ     $00ffe000       ; 256 vectors x 4 bytes
-VECTOREND   equ     $00ffe400
-HALTADDR    equ     $00ffe400       ; where every vector points
-ERASEADDR   equ     $00ffe420       ; erase routine, copied from flash
-PROGADDR    equ     $00ffe4a0       ; program-block routine, copied from flash
+RAMCODE     equ     $00ffe400       ; trampoline and flash routines, copied from flash
 STACKTOP    equ     $00ffef00
 
 ; ---- flash layout ----------------------------------------------------------
@@ -77,25 +86,61 @@ IMAGECRC    equ     $0000d000       ; full 16 KiB CRC-16/ARC, then complement
 
 WDOG        equ     $00fffa27
 RETRIES     equ     3
+; A program pulse is over in well under a millisecond and a sector erase in a
+; few seconds, or the device says so on DQ5. These bounds are more than a
+; second and more than a minute: they only expire when nothing is answering.
+PROGPOLLS   equ     $00010000
+ERASEPOLLS  equ     $00800000
 
 ; ============================================================================
 start:
         move.w  #$2700,sr               ; first byte $46 - the gate at $8000
-        move.b  #$bd,$00fffa21          ; longest watchdog timeout, if still ours
+        move.b  #$bd,$00fffa21          ; longest watchdog timeout; the write is ours
 
-; ---- 1. enable the SRAM array ---------------------------------------------
+; ---- 1. pins and chip selects, as the resident init has them ---------------
+; The same instructions as resident 0x3F0-0x48E, in the same order, and the
+; same ones probe.s runs. Left out: CSBARBT (its reset value 7 is what a
+; production ECU ends up with) and the selects this never addresses.
+        move.w  #$2fff,$00fffa44        ; CSPAR0: CS0 pin is a chip select
+        move.w  #$020a,$00fffa46        ; CSPAR1
+        move.w  #$0006,$00fffa4c        ; CSBAR0: base 0, 512K - the flash
+        move.b  #$40,$00fffa41          ; PORTC
+        move.b  #$c4,$00fffa11          ; PORTE0
+        move.b  #$c4,$00fffa15          ; DDRE
+        clr.b   $00fffa17               ; PEPAR: port E is I/O, no bus strobes
+        move.b  #$19,$00fffa19          ; PORTF0
+        move.b  #$11,$00fffa1d          ; DDRF
+        clr.b   $00fffa1f               ; PFPAR: port F is I/O, no IRQ pins
+
+; Flash work mode, as the resident dispatcher has it at 0x31E4 and 0x31EC.
+; Without these a write strobes nothing: see probe.s.
+        move.w  #$68f0,$00fffa4a        ; CSORBT: read only
+        move.w  #$70f0,$00fffa4e        ; CSOR0:  write only
+
+; ---- enable the SRAM array -------------------------------------------------
         move.l  #RAMBASE,$00fffb44      ; RAMBAH:RAMBAL
         clr.w   $00fffb40               ; RAMMCR: leave low-power stop
         lea     STACKTOP,a7
 
-; ---- 2. build a RAM vector table and point VBR at it -----------------------
-; Every vector goes to a halt loop in RAM. This avoids fetching erased vectors;
-; it does not recover an exception after SA0 has been erased.
-        lea     HALTADDR,a0
-        move.w  #$60fe,(a0)             ; BRA.B to itself - a two-byte halt
+; ---- 2. copy the trampoline and the flash routines into RAM ----------------
+; They must run from RAM: Am29F400B has no read-while-write, so during an
+; erase or program an instruction fetch from flash returns status bits.
+        lea     ramcode(pc),a0
+        lea     RAMCODE,a1
+        move.w  #(ramcode_end-ramcode)/2-1,d0
+copy:   move.b  #$55,WDOG
+        move.b  #$aa,WDOG
+        move.w  (a0)+,(a1)+
+        dbra    d0,copy
+
+; ---- 3. build a RAM vector table and point VBR at it -----------------------
+; Every vector goes to the trampoline in RAM. Until the magic is confirmed
+; gone it leads to `failopen`; step 4 then turns it into a halt.
+        lea     failopen(pc),a0
+        move.l  a0,TRAMPTARGET
 
         lea     VECTORS,a0
-        move.l  #HALTADDR,d0
+        move.l  #RAMCODE,d0
         move.w  #255,d1
 vecfill:
         move.b  #$55,WDOG
@@ -106,25 +151,6 @@ vecfill:
         lea     VECTORS,a0
         movec   a0,vbr
 
-; ---- 3. copy the flash routines into RAM -----------------------------------
-; They must run from RAM: Am29F400B has no read-while-write, so during an
-; erase or program an instruction fetch from flash returns status bits.
-        lea     erase_stub(pc),a0
-        lea     ERASEADDR,a1
-        move.w  #(erase_end-erase_stub)/2-1,d0
-copy1:  move.b  #$55,WDOG
-        move.b  #$aa,WDOG
-        move.w  (a0)+,(a1)+
-        dbra    d0,copy1
-
-        lea     prog_stub(pc),a0
-        lea     PROGADDR,a1
-        move.w  #(prog_end-prog_stub)/2-1,d0
-copy2:  move.b  #$55,WDOG
-        move.b  #$aa,WDOG
-        move.w  (a0)+,(a1)+
-        dbra    d0,copy2
-
 ; ---- 4. disarm: clear the magic -------------------------------------------
 ; 5AA556C9 -> 00000000 only clears bits, so no erase is needed. From here a
 ; failure BEFORE the SA0 erase leaves the original bootloader intact.
@@ -132,13 +158,24 @@ copy2:  move.b  #$55,WDOG
         moveq   #0,d1
         jsr     PROGADDR_ONE
         tst.b   d0
-        bne.w   giveup
+        bne.w   failopen
 
         lea     MAGICLO,a1
         moveq   #0,d1
         jsr     PROGADDR_ONE
         tst.b   d0
-        bne.w   giveup
+        bne.w   failopen
+
+; Read it back. The routine's own status says the device finished; this says
+; what the array holds, and nothing destructive happens until it is zero.
+        tst.w   MAGICHI
+        bne.w   failopen
+        tst.w   MAGICLO
+        bne.w   failopen
+
+; The magic is gone: a reset now boots a bootloader. From here an exception
+; halts in RAM and the watchdog takes over.
+        move.l  #HALTADDR,TRAMPTARGET
 
 ; ---- 5. sanity-check the staged image --------------------------------------
 ; The cheapest check that means something: a real MSS54 bootloader's reset
@@ -238,6 +275,7 @@ vloop:  move.b  #$55,WDOG
         cmp.w   IMAGECRC,d0
         bne.b   nextattempt
 
+; ---- 9. master only: hand the programming mode on ---------------------------
 ; Append FF00 and verify it BEFORE clearing the previous 00FF. No SA1 erase,
 ; no VIN/AIF-log rewrite, and no interval with only zero counter words. This
 ; uses the same persistent marker values as resident 2D16/2E0C. Interrupted
@@ -270,7 +308,7 @@ vloop:  move.b  #$55,WDOG
         tst.w   (a3)
         bne.w   giveup
 
-; ---- 9. success ------------------------------------------------------------
+; ---- 10. success -----------------------------------------------------------
 ; Stop servicing the watchdog. It resets the CPU; the reset handler now runs
 ; the NEW bootloader, finds no magic, and enters resident diagnostics. The master
 ; remains in program mode until the subsequent program/calibration sequence. Leaving by watchdog
@@ -285,6 +323,43 @@ nextattempt:
 ; step 6 the ECU is fine; if after, it needs BDM either way, and spinning is
 ; no worse than resetting into an invalid SA0.
 giveup: bra.b   giveup
+
+; ============================================================================
+;  The way out when the magic could not be cleared. Nothing has been erased.
+;  The same routine as probe.s, where it is explained; `giveup` is its fallback
+;  when the resident code is not the code this was written against.
+; ============================================================================
+failopen:
+        move.w  #$2700,sr
+        clr.w   $00fffa4e               ; CSOR0 back to its reset value: never asserts
+        move.w  #$7b70,$00fffa4a        ; CSORBT back to its reset value
+        clr.w   $00fffb02               ; TRAMTST and CREG: 0x1BDE set them on the way
+        clr.w   $00fffa38               ; here; the resident code never runs with them set
+
+        cmpi.w  #$267c,$00000204        ; movea.l #imm,a3
+        bne.w   giveup
+        cmpi.l  #$0cb95aa5,$0000024a    ; cmpi.l #$5aa556c9,$fffc.l
+        bne.w   giveup
+        cmpi.l  #$56c90000,$0000024e
+        bne.w   giveup
+        cmpi.l  #$fffc6606,$00000252    ; bne.b $25c
+        bne.w   giveup
+        cmpi.l  #$4eb90000,$00000256    ; jsr $1bde.l
+        bne.w   giveup
+        cmpi.l  #$1bde41f9,$0000025a    ; lea $ffe500.l,a0
+        bne.w   giveup
+        cmpi.l  #$00ffe500,$0000025e
+        bne.w   giveup
+        cmpi.l  #$2e484e60,$00000262    ; movea.l a0,a7 / move a0,usp
+        bne.w   giveup
+        cmpi.l  #$33fcc046,$00000266    ; move.w #$c046,SIMCR
+        bne.w   giveup
+
+        moveq   #0,d0
+        movec   d0,vbr                  ; as the reset handler leaves it at 0x20C
+        movea.l d0,a7
+        movea.l $00000206,a3
+        jmp     $0000025c
 
 ; CRC-16/ARC: init 0, reflected polynomial A001, no final XOR.
 ; A0 = 16 KiB to check; D0 = CRC. Clobbers D1/D2/D7, preserves retry count D6.
@@ -308,16 +383,26 @@ crcnoxor:
         rts
 
 ; ============================================================================
-;  RAM-resident routines. Everything below is copied to RAM before use.
+;  RAM-resident code. Everything between ramcode and ramcode_end is copied to
+;  RAMCODE before use.
 ; ============================================================================
+ramcode:
+; ---- where every exception vector points -----------------------------------
+; The JMP's operand is filled in at run time: `failopen` until the magic is
+; gone, then the halt that follows it.
+tramp:  move.w  #$2700,sr
+        jmp     $00000000
+tramp_end:
+halt:   bra.b   halt
 
 ; ---- erase one sector ------------------------------------------------------
 ; Entry: A5 = an address inside the sector.  Exit: D0 = 0 on success.
 ; Mirrors BMW's flash_erase_sector (master $35DA), including the DQ7 re-read
-; after DQ5 and servicing the watchdog inside the poll loop.
+; after DQ5 and servicing the watchdog inside the poll loop. The bound is ours:
+; a device that never answers shows neither DQ7 nor DQ5.
 erase_stub:
         move.w  #$f0,(a5)
-        moveq   #4,d0
+        move.l  #ERASEPOLLS,d4
         move.w  #$aa,$0000aaaa
         move.w  #$55,$5554.w
         move.w  #$80,$0000aaaa
@@ -330,16 +415,18 @@ epoll:  move.b  #$55,WDOG
         tst.b   d2
         bmi.b   edone
         andi.w  #$20,d2
-        beq.b   epoll
-        move.w  (a5),d2
+        bne.b   elate
+        subq.l  #1,d4
+        bne.b   epoll
+        bra.b   ebad                    ; nothing answered at all
+elate:  move.w  (a5),d2
         tst.b   d2
         bmi.b   edone
-        moveq   #6,d0
+ebad:   moveq   #6,d0
         move.w  #$f0,(a5)
         rts
 edone:  moveq   #0,d0
         rts
-erase_end:
 
 ; ---- program a block -------------------------------------------------------
 ; Entry: A0 = source (flash), A1 = destination (flash), D7 = word count.
@@ -350,6 +437,7 @@ erase_end:
 prog_stub:
 pnext:  move.w  (a0)+,d1                ; source word; device idle here
 ponew:  move.w  #$f0,(a1)               ; read-array
+        move.l  #PROGPOLLS,d4
         move.w  #$aa,$0000aaaa
         move.w  #$55,$5554.w
         move.w  #$a0,$0000aaaa
@@ -362,12 +450,15 @@ ppoll:  move.b  #$55,WDOG
         andi.w  #$80,d2                 ; DQ7 matches?
         beq.b   pok
         andi.w  #$20,d3                 ; DQ5 timeout?
-        beq.b   ppoll
-        move.w  (a1),d2                 ; DQ7 must be re-read after DQ5
+        bne.b   plate
+        subq.l  #1,d4
+        bne.b   ppoll
+        bra.b   pbad                    ; nothing answered at all
+plate:  move.w  (a1),d2                 ; DQ7 must be re-read after DQ5
         eor.w   d1,d2
         andi.w  #$80,d2
         beq.b   pok
-        moveq   #6,d0
+pbad:   moveq   #6,d0
         move.w  #$f0,(a1)
         rts
 pok:    addq.l  #2,a1
@@ -384,8 +475,12 @@ pok:    addq.l  #2,a1
 prog_one:
         moveq   #1,d7
         bra.b   ponew
-prog_end:
+ramcode_end:
 
 ; Resolved after the labels above exist. equ is evaluated where it appears, so
-; this line has to follow prog_one rather than precede it.
-PROGADDR_ONE equ PROGADDR+prog_one-prog_stub
+; these lines have to follow the labels rather than precede them.
+TRAMPTARGET  equ RAMCODE+tramp_end-ramcode-4
+HALTADDR     equ RAMCODE+halt-ramcode
+ERASEADDR    equ RAMCODE+erase_stub-ramcode
+PROGADDR     equ RAMCODE+prog_stub-ramcode
+PROGADDR_ONE equ RAMCODE+prog_one-ramcode

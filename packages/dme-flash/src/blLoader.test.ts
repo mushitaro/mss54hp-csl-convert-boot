@@ -15,7 +15,10 @@ import {
     STAGED_SECTOR_LENGTH, LOADER_CODE_OFFSET, BOOTLOADER_IMAGE_OFFSET, MAGIC_OFFSET,
     STAGED_MAGIC, MAGIC_CLEARED, LOADER_CODE_CAPACITY, FORBIDDEN_FIRST_BYTE, STAGING_DS2_ADDRESS,
     assertLoaderCodeIsStageable, sectorIsArmed, assertMagicIsLast,
+    PROBE_PROGRESS_OFFSET, PROBE_PASSES, probePassesMarked, STAGED_IMAGE_CRC_OFFSET,
 } from './blLoader';
+import { readFileSync } from 'node:fs';
+import { assemble } from './emulator/asm68k';
 import { SA0_LENGTH, correctBootloaderCrc } from './bootloaderImage';
 import { WRITE_CHUNK_MAX } from './regionMap';
 import type { Processor } from './imageLayout';
@@ -184,5 +187,43 @@ describe('the magic word', () => {
 
         expect(sectorIsArmed(new Uint8Array(STAGED_SECTOR_LENGTH).fill(0xff))).toBe(false);
         expect(sectorIsArmed(new Uint8Array(16))).toBe(false);
+    });
+});
+
+describe('the probe\'s marks', () => {
+    const probe = assemble(readFileSync('tools/loader/probe.s', 'utf8'));
+
+    it('are where the probe itself puts them', () => {
+        // The host counts marks the loader makes. Two numbers, written down twice - once in
+        // 68k source and once here - and nothing else to say they agree.
+        expect(probe.labels.get('PROGRESS')).toBe(0x8000 + PROBE_PROGRESS_OFFSET);
+        expect(probe.labels.get('PASSES')).toBe(PROBE_PASSES);
+    });
+
+    it('sit in erased flash that nothing else in a staged sector uses', () => {
+        expect(PROBE_PROGRESS_OFFSET).toBeGreaterThanOrEqual(STAGED_IMAGE_CRC_OFFSET + 4);
+        expect(PROBE_PROGRESS_OFFSET + 2 * PROBE_PASSES).toBeLessThanOrEqual(MAGIC_OFFSET);
+        expect(PROBE_PROGRESS_OFFSET % 2).toBe(0);
+    });
+
+    it('are counted as a run of zero words followed by erased flash', () => {
+        const marks = (passes: number): Uint8Array => {
+            const bytes = new Uint8Array(2 * PROBE_PASSES).fill(0xff);
+            bytes.fill(0, 0, 2 * passes);
+            return bytes;
+        };
+        for (let passes = 0; passes <= PROBE_PASSES; passes++) expect(probePassesMarked(marks(passes))).toBe(passes);
+    });
+
+    it('are not counted at all when they are not that', () => {
+        // A hole, a half-programmed word, or the wrong number of bytes: this is not a count of
+        // passes, and reporting the leading run as one would turn an unknown into a result.
+        const hole = new Uint8Array(2 * PROBE_PASSES).fill(0xff);
+        hole.fill(0, 0, 4); hole.fill(0, 8, 10);
+        expect(() => probePassesMarked(hole)).toThrow(/not a run/);
+        const half = new Uint8Array(2 * PROBE_PASSES).fill(0xff);
+        half.fill(0, 0, 3);
+        expect(() => probePassesMarked(half)).toThrow(/not a run/);
+        expect(() => probePassesMarked(new Uint8Array(8))).toThrow(/32 bytes/);
     });
 });

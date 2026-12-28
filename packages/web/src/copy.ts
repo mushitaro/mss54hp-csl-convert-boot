@@ -17,7 +17,7 @@
  * is nothing to subscribe to.
  */
 
-import type { BlPhase, FlashPhase } from 'dme-flash';
+import type { BlPhase, FlashPhase, RestorePhase, RestoreReached, RestoreStop } from 'dme-flash';
 
 export type Lang = 'ja' | 'en';
 
@@ -38,17 +38,22 @@ export function lang(): Lang {
  * The lookup still falls through for unknown strings, because the app sets its own short phases
  * (CONNECT, IDENT, BACKUP PASS 1) and those are chrome in both languages.
  */
-type ExecutorPhase = BlPhase | FlashPhase;
+type ExecutorPhase = BlPhase | FlashPhase | RestorePhase;
 
 const PHASE_JA: Record<ExecutorPhase, string> = {
     login: 'ログイン',
+    'check-ecu': '実機を確認',
+    'check-program': 'プログラムを照合',
+    'check-calibration': 'パラメータ域を確認',
     'read-before': 'バックアップ確認',
     'erase-calibration': 'パラメータ域を消去',
     'write-staged': 'ローダを配置',
     'verify-staged': '配置を照合',
     arm: 'マジックを書き込み',
     'power-cycle': 'イグニッション再投入待ち',
+    quiet: 'ローダ完了待ち',
     'read-after': '読み戻して照合',
+    disarm: 'マジックを解除',
     erase: '消去',
     write: '書き込み',
     verify: '照合',
@@ -59,13 +64,18 @@ const PHASE_JA: Record<ExecutorPhase, string> = {
 
 const PHASE_EN: Record<ExecutorPhase, string> = {
     login: 'Login',
+    'check-ecu': 'Checking the DME',
+    'check-program': 'Checking the program',
+    'check-calibration': 'Reading the calibration',
     'read-before': 'Checking the backup',
     'erase-calibration': 'Erasing calibration',
     'write-staged': 'Staging the loader',
     'verify-staged': 'Verifying the staged sector',
     arm: 'Writing the magic',
     'power-cycle': 'Waiting for the ignition cycle',
+    quiet: 'Waiting for the loader',
     'read-after': 'Reading back and comparing',
+    disarm: 'Removing the magic',
     erase: 'Erasing',
     write: 'Writing',
     verify: 'Verifying',
@@ -81,7 +91,7 @@ const JA = {
     // The wordmark itself is chrome and lives in the component: "MSS54HP CSL CONVERT /// BOOT" is
     // the same string in both languages, and translating a name breaks what a name is for.
     railSetup: '準備',
-    railProbe: 'プローブ',
+    railProbe: (processor: string) => `${processor.toUpperCase()} プローブ`,
     railBootloader: (processor: string) => `${processor.toUpperCase()} BL`,
     railProgram: 'プログラム',
     railPosition: (n: number, total: number) => `${n} / ${total}`,
@@ -170,14 +180,16 @@ const JA = {
 
     // --- the job, and the stage being run -----------------------------------------------------
     planTitle: '作業の全体',
-    planBody: '下の段を上から順に全部通すと CSL になります。ブートローダの置換で DME が名乗る型番が変わり、プログラムの書き込みで中身が CSL になります。',
-    planStageProbe: 'ローダ動作確認（プローブ）',
+    planBody: '下の工程を上から順に全部通すと CSL になります。ブートローダの置換で DME が名乗る型番が変わり、プログラムの書き込みで中身が CSL になります。',
+    planStageProbe: (processor: string) => `${processor.toUpperCase()} ローダ動作確認（プローブ）`,
     planStageBootloader: (processor: string) => `${processor.toUpperCase()} ブートローダ`,
     planWhyProbeFirst:
         'マジックを書いた時点で後戻りはできません。リハーサルは存在せず、最初の武装が最初の実行です。'
-        + '選べるのは「何を最初に武装するか」だけなので、まずブートローダに一切触れない最小のプログラムを'
-        + '走らせます。成功すれば自分でマジックを消し、ウォッチドッグが DME を再起動して、'
-        + 'ECU は元のまま通常起動に戻ります。SA0 は 1 バイトも変わりません。',
+        + '選べるのは「何を最初に武装するか」だけなので、どのブートローダを書き換えるよりも前に、'
+        + '両方のプロセッサで、ブートローダに一切触れない最小のプログラムを走らせます。'
+        + 'プローブは自分でマジックを消したあと、置換にかかる時間の数倍（約 15 秒）ローダにとどまり、'
+        + 'その間に何かがこのプロセッサをリセットしないかを記録します。SA0 は 1 バイトも変わりません。'
+        + 'どちらかのプローブが通らなければ、どのブートローダも消さずに止まります。',
     planStageProgram: 'CSL プログラム + パラメータ',
     doneTitle: '全工程が完了しました',
     doneBody: 'この DME は CSL のブートローダで起動し、CSL のプログラムとパラメータで動いています。',
@@ -187,7 +199,7 @@ const JA = {
     planStageDone: '完了',
     planStagePending: '未',
     planStageNext: '次',
-    planProgramNotDerived: 'プログラムの段は、このセッションで確認していなければ「未」と出ます。再接続後は読取りで状態を確認してください。「未」だけを理由に再消去・再書込みしないでください。',
+    planProgramNotDerived: 'プログラムの工程は、このセッションで確認していなければ「未」と出ます。再接続後は読取りで状態を確認してください。「未」だけを理由に再消去・再書込みしないでください。',
     programWhichTitle: '書き込むプログラム',
     programWhichWhy: 'どの版を選ぶかとは別の質問です。パッチが持つ 2 つの整合ワードは較正では動かないので、'
         + '6 つのどのビルドとも組み合わせられます。',
@@ -273,8 +285,40 @@ const JA = {
     reviewSa0OutsideCrc: 'CRC 範囲外 — BMW の検査を素通りしていた',
     reviewProgramPatchTitle: (bytes: number) => `プログラム改変 (${bytes} バイト)`,
     reviewProgramWarn: 'プログラム域とパラメータ域を消去してから書きます。失敗しても DME は DS2 に応答し、書き直せます。ブートローダとサービスブロックには触れません。',
-    stageProbeDone: (processor: string) =>
-        `${processor.toUpperCase()} でローダが起動し、自分でマジックを消しました。SA0 は変わっていません。`,
+    stageProbeDone: (processor: string, passes: number) =>
+        `${processor.toUpperCase()} でローダが起動し、自分でマジックを消しました。そのあと約 15 秒ローダにとどまる間、`
+        + `リセットは一度も起きませんでした（${passes} 回の確認がすべて記録されています）。SA0 は変わっていません。`,
+    // The probe disarmed and SA0 is intact - by every older measure a pass. It is not one: the
+    // marks stopping short is the only warning anyone gets that a replacement on this car would
+    // be reset half-way through its rewrite.
+    stageProbeRehearsalShort: (processor: string, passes: number, total: number) =>
+        `${processor.toUpperCase()} のローダはマジックを消しましたが、そのあとローダにとどまる間の確認の記録が、`
+        + `${total} 回のうち ${passes} 回で止まっています。ローダの実行中に、何かがこのプロセッサをリセットしました。`
+        + '同じことがブートローダの書き換え中に起きると、ブートローダが途中まで書かれた状態で止まり、OBD からは戻せません。'
+        + 'ブートローダ置換には進まないでください。マジックは消えているので、次に電源を入れてもローダへは飛びません。'
+        + 'SA0 は変わっていません。',
+    // The loader could not clear its magic, or the ignition was never cycled. Either way the app
+    // has taken the magic out by erasing the sector it staged, and says what that leaves.
+    stageLoaderDisarmed: (processor: string) =>
+        `${processor.toUpperCase()} のローダはマジックを消していませんでした。ローダがフラッシュに書けなかったか、`
+        + 'イグニッションが入れ直されていません。アプリが、ローダを置いた領域を消去してマジックを取り除きました。'
+        + `この ECU はもうローダへ飛びません。ブートローダは変わっていません。${processor.toUpperCase()} のパラメータ域は空です。`
+        + '原因が分かるまで、ブートローダ置換には進まないでください。',
+    // Not "reconnect". To somebody standing at the car that is one step from "switch it off and
+    // on again", and a processor that is not answering may still be writing its bootloader.
+    stageOutcomeUnknown:
+        '電源を入れ直したあと、DME の状態を読み取れませんでした。ローダがまだ動いている可能性があります。'
+        + 'イグニッションは ON のまま、キーにもケーブルにも触らず、エンジンもかけずに 2 分待ってください。'
+        + 'そのあとでアプリの接続をやり直し、状態を読み直します。'
+        + 'ローダがブートローダを書き換えている最中に電源が切れると、OBD からは戻せません。',
+    runLeaveIgnitionOn: 'イグニッションは ON のまま、何にも触らずに 2 分待ち、それから接続をやり直してください。',
+    // The magic was still there and the erase that removes it did not go through. The state of
+    // the ECU comes first; the executor's reason is in the log.
+    stageStillArmed: (processor: string) =>
+        `${processor.toUpperCase()} にマジックが残っていて、消去できたことを確認できませんでした。`
+        + 'この ECU は、次に電源を入れるとまたローダを実行すると考えてください。'
+        + 'イグニッションは ON のまま、キーにもケーブルにも触らずに、アプリの接続をやり直して、同じ工程をもう一度実行してください。'
+        + '工程の最初に、ローダを置いた領域を消去します。理由はログに残っています。',
     stageProbeMagicLeft:
         'DME は応答しましたが、マジックがまだ残っています。ローダは走らなかったか、'
         + 'フラッシュ書き込みに失敗しています。この ECU は次の電源投入でもローダへ飛びます。'
@@ -284,7 +328,7 @@ const JA = {
         + 'ブートローダ置換には進まないでください。',
     stageBlDone: (processor: string) => `${processor.toUpperCase()} の SA0 が置換後のイメージとバイト一致しました。`,
     stageBlFailed: (n: number) =>
-        `読み戻した SA0 が ${n.toLocaleString()} バイト違います。次の段へは進めません。`,
+        `読み戻した SA0 が ${n.toLocaleString()} バイト違います。次の工程へは進めません。`,
     // Was "書き込んだ 1 MiB が実機と完全一致". Two things were wrong: 1 MiB is the image, not what
     // was written, and the comparison covers only the windows this plan wrote - the bootloader and
     // the service block are never touched and never checked. The 24 censored bytes are excluded
@@ -299,8 +343,17 @@ const JA = {
     programPowerCycleBody: '書込み・読戻し検証が済みました。TUNER と同様にキーを OFF → 10秒待つ → ON にしてください。エンジンは始動せず、POWER CYCLED を押してください。9600 baud で再接続し、IDENT と DME 自己検査を確認して完了します。',
     programPowerCyclePending: '書込み後のキー OFF → 10秒 → ON と再IDENTが完了するまで、作業は未完了です。',
     runNeedsReconnect: '再書込みを停止しています。ログを保存し、アプリの接続をやり直してIDENTと読取りで状態を確認してください。接続確認の失敗だけで、再消去が必要とは判断できません。',
-    powerCycleBody: 'OFF にして 10 秒待ち、ON に戻してください。戻したら POWER CYCLED を押します。ここで DME はローダを実行します。',
-    powerCycleNoCancel: 'この時点で DME は armed です。中止しても次の電源投入でローダは動きます。',
+    powerCycleBody: (seconds: number) =>
+        'OFF にして 10 秒待ち、ON に戻してください。エンジンはかけません。戻したら POWER CYCLED を押します。'
+        + `ON にした瞬間に DME はローダを実行します。押したあと ${seconds} 秒間、アプリは DME に何も送らずに待ちます。`
+        + 'その間、キーにもケーブルにも触らないでください。',
+    quietTitle: 'ローダの完了を待っています',
+    quietBody: (seconds: number) =>
+        `あと ${seconds} 秒。DME がローダを実行している間、アプリは何も送りません。`,
+    quietWarnTitle: '触らないでください',
+    quietWarn: 'イグニッションは ON のまま。キーを回さない、エンジンをかけない、ケーブルを抜かない、電源を外さない。'
+        + 'この間に電源が切れると、ブートローダが途中まで書かれた状態で止まり、OBD からは戻せません。',
+    powerCycleNoCancel: 'この時点で、DME にはマジックが書き込まれています。中止しても、次に電源を入れるとローダが動きます。',
 
     // --- step 4: TARGET ----------------------------------------------------------------------
     targetWhySlaveFirst: 'slave のブートローダを置換します。実行中も DME は DS2 に応答し続けるので、失敗しても黙って終わらず結果が返ります。',
@@ -311,7 +364,7 @@ const JA = {
     targetWhyMasterSecond: 'slave は済んでいるので master です。master は K ライン側なので、'
         + 'ここで失敗すると DS2 を喋っている側を失い、以降は OBD からは何も確認できません。',
     targetMixedTitle: '実車で観測されていない状態',
-    targetMixedUnproven: 'いま 2 つの CPU は異なるブートローダを載せています。この状態の実車は観測されていません。master の段が終わるまで車を出さないでください。',
+    targetMixedUnproven: 'いま 2 つの CPU は異なるブートローダを載せています。この状態の実車は観測されていません。master の工程が終わるまで車を出さないでください。',
     targetUnknownBl: 'ブートローダの素性が確定していません。既知のどちらとも一致しないものに対して、この先の計画は立てられません。',
 
     // --- step 5: SPEED -----------------------------------------------------------------------
@@ -322,6 +375,9 @@ const JA = {
     speedFast: 'FAST ENTRY (125000)',
     speedFastWhy: 'Free Identifiers セクタ (8 KiB) を消去し、中身をそのまま書き戻してからセッションに入ります。',
     speedFastCost: 'フラッシュカウンタを 1 スロット消費します。',
+    speedFastMidConversion:
+        'FAST ENTRY は、変換の途中の DME（MASTER のブートローダを置換したあと、プログラムを書く前）では使えません。'
+        + '選んでも、何も消去せずに 9600 のまま進みます。使えるのは、通常の状態の DME にプログラムを書き直すときです。',
     speedFastLockedBlankBlock: 'FAST ENTRY は消去後に残す範囲をバックアップから拾いますが、このバックアップの Free Identifiers セクタが空です。',
     speedFastLockedByWriteLock: 'このビルドは実機への書き込みを施錠しています。FAST ENTRY は消去を伴うので実行できません。'
         + 'PRACTICE では選べます。',
@@ -343,7 +399,8 @@ const JA = {
     reviewProbeProvesEntry: 'リセットハンドラが 0x8000 のローダに実際に到達すること',
     reviewProbeProvesRam: 'RESET 命令の直後の状態から SRAM アレイを有効化できること',
     reviewProbeProvesStub: 'RAM にコピーしたスタブが実行されること',
-    reviewProbeProvesFlash: 'リセット時のチップセレクト設定のままフラッシュ書き込みが成功すること',
+    reviewProbeProvesFlash: 'BMW のブートローダと同じチップセレクト設定で、フラッシュ書き込みが成功すること',
+    reviewProbeProvesDwell: 'マジックを消したあと約 15 秒ローダにとどまっても、何もこのプロセッサをリセットしないこと',
     reviewProbeMagic:
         'マジックを書く行為そのものは置換時とまったく同じで、危険度も同じです。'
         + '書いた瞬間からこの DME は電源投入のたびにローダへ飛び、ローダが動かなければ '
@@ -376,6 +433,155 @@ const JA = {
      */
     phaseName: (phase: string) => PHASE_JA[phase as ExecutorPhase] ?? phase.toUpperCase(),
 
+    // --- writing the calibration back ---------------------------------------------------------
+    // The screens say パラメータ域, the word the program stage already uses for the same sector.
+    railRestore: '書き戻し',
+    planStageRestore: 'パラメータ域を最初のバックアップに戻す',
+    restoreOffer: 'パラメータ域を書き戻す',
+    restoreOfferPlan:
+        'ここで変換をやめるときは、パラメータ域を最初のバックアップの内容に書き戻します。'
+        + 'プローブとブートローダの工程は、パラメータ域を消去してそこにローダを置くので、'
+        + '工程が通ったあとも元の内容は戻っていません。書き戻すまで、エンジンは始動しないでください。',
+    restoreOfferBackup: (slaveReplaced: boolean) => (slaveReplaced
+        ? 'このファイルと DME の違いは、パラメータ域、フラッシュ回数の記録、SLAVE のブートローダ（置換済み）です。'
+            + '変換の途中で止まった DME の状態です。パラメータ域には、このファイルの内容を書き戻せます。'
+            + 'SLAVE のブートローダは、置換済みのまま残ります。'
+        : 'このファイルと DME の違いは、パラメータ域とフラッシュ回数の記録だけです。'
+            + '変換の途中で止まった DME の状態です。このファイルの内容を、パラメータ域に書き戻せます。'),
+    restoreSourceUnusable: (checksum: boolean) => (checksum
+        ? 'このバックアップのパラメータ域は、チェックサムが合いません。'
+            + '壊れた内容を DME に書かないために、書き戻しの元にはしません。'
+        : 'このバックアップのパラメータ域は、変換の途中で読み出されたものです。書き戻しの元にはできません。'
+            + '変換を始める前に保存した、最初のバックアップのファイルを読み込んでください。'),
+    backupFileStopped: (slaveReplaced: boolean) => (slaveReplaced
+        ? '同じ車です。変換の途中で止まった状態で、SLAVE のブートローダは置換済みです。'
+            + '「パラメータ域を書き戻す」を押すと、パラメータ域をこのファイルの内容に戻せます。'
+        : '同じ車です。違うのはパラメータ域だけで、変換の途中で止まった状態です。'
+            + '「パラメータ域を書き戻す」を押すと、このファイルの内容に戻せます。'),
+    reviewRestoreTitle: '最終確認 — パラメータ域の書き戻し',
+    reviewRestoreWhat:
+        '両方の CPU のパラメータ域（各 32 KiB）を消去し、最初のバックアップの内容を書き込みます。'
+        + '書いたあと 2 回読み戻してバックアップと照合し、一致してから書込みセッションを終了します。'
+        + 'ブートローダ、プログラム、サービスブロックは書きません。',
+    reviewRestoreChecksTitle: '消去の前に確かめること',
+    reviewRestoreCheckEcu: 'この DME が、バックアップを取った DME であること',
+    reviewRestoreCheckProgram: (places: number) =>
+        `DME のプログラムが、バックアップのプログラムと同じであること（${places} か所を抜き取って照合）`,
+    reviewRestoreCheckCounter: 'フラッシュ回数の記録に、この書き込みの分が残っていること',
+    reviewRestoreCheckNewer: 'DME のパラメータ域に、バックアップより新しい内容が入っていないこと',
+    reviewRestoreRefuses:
+        'どれか一つでも合わなければ、何も消去せずに止まります。'
+        + 'master のブートローダが置換済みで、プログラムの書き込みを待っているときも、書き戻さずに止まります。'
+        + 'その状態から進む道は、プログラムの工程だけです。',
+    reviewRestoreCounter:
+        'フラッシュ回数の記録を、CPU ごとに 1 つ使います（DME が通常の状態から始めるときは 2 つ）。'
+        + 'あとで変換をやり直すには、残りが 10 以上必要です。',
+    reviewRestoreIfItStopsTitle: '途中で止まったとき',
+    reviewRestoreIfItStops:
+        '消去のあとで止まると、パラメータ域は空か、書きかけです。'
+        + 'この工程はブートローダを書かないので、DME は DS2 に応答し続け、OBD からやり直せます。'
+        + 'イグニッションは ON のまま、エンジンをかけずに、もう一度 RESTORE を押してください。消去からやり直します。',
+    reviewRestoreAfterTitle: '終わったあとの DME',
+    reviewRestoreAfter:
+        'パラメータ域は最初のバックアップの内容に戻り、DME は通常の状態に戻ります。ブートローダは今のままです。',
+    reviewRestoreMixed: (processor: string) =>
+        `${processor.toUpperCase()} のブートローダは、置換済みのまま残ります。`
+        + '2 つの CPU が異なるブートローダを載せた状態でエンジンが正常に動くかは、実車で確かめられていません。',
+    restoreReady:
+        'RESTORE を押すと開始します。はじめに読み取りだけで確かめ、合わなければ何も消去せずに止まります。'
+        + '消去が始まったあとは中断できません。',
+    restorePowerCycleBody:
+        'パラメータ域の書き込みと 2 回の読み戻し照合が済み、書込みセッションを終了しました。'
+        + 'キーを OFF → 10秒待つ → ON にしてください。エンジンは始動せず、POWER CYCLED を押してください。'
+        + '再接続して IDENT と DME 自己検査を確認し、完了とします。',
+    restorePowerCyclePending: '書き戻しのあとのキー OFF → 10秒 → ON と再IDENTが済むまで、作業は未完了です。',
+    restoreDone: (bytes: number) =>
+        `パラメータ域 ${bytes.toLocaleString()} バイトが最初のバックアップと一致し、`
+        + 'キー再投入後の IDENT と DME 自己検査を確認しました。ブートローダとプログラムは書いていません。',
+    restoreDoneOtherFault:
+        'DME の自己検査は、この工程が書いていない領域（ブートローダかプログラム）の異常も報告しています。ログを確認してください。',
+    restoreDoneFromFile:
+        '変換を続けるときは、先に 2 パスでバックアップを取り直してください。'
+        + 'フラッシュ回数の記録が進んだので、読み込んだファイルは実機と 1 バイト単位では一致しません。',
+    restoreDataFault:
+        'パラメータ域は読み戻しでバックアップと一致しましたが、DME の自己検査がパラメータ域の異常を報告しています。'
+        + '完了とは判定しません。エンジンを始動せず、ログを保存してください。',
+    restoreCheckUnavailable:
+        '書き込み・読み戻し・再IDENTは成功しましたが、キー再投入後の DME 自己検査が応答しません。'
+        + '完了とは判定しません。エンジンを始動せず、接続をやり直して確認してください。'
+        + 'もう一度消去する必要があるとは限りません。',
+    /**
+     * Why a restore stopped, by the executor's own code and by how far it had got.
+     *
+     * Three kinds of sentence, because the operator does three different things next. Stopped
+     * before the erase: nothing changed. Stopped after it: the calibration is not there, and the
+     * same button puts it back. Stopped after both sectors read back right: nothing more to write.
+     *
+     * `reached` picks the kind, not the code. Two reads that disagree can happen on either side of
+     * the erase, and the sentence for the earlier side says the DME is unchanged.
+     */
+    restoreStopped: (code: RestoreStop, reached: RestoreReached) => {
+        if (reached === 'written') {
+            return code === 'reconnect-failed'
+                ? 'パラメータ域の書き込みと照合、書込みセッションの終了までは済みました。'
+                    + 'キーを入れ直したあと、DME の応答を確認できませんでした。'
+                    + 'エンジンをかけずに、アプリの接続をやり直して IDENT で確かめてください。もう一度消去する必要はありません。'
+                : 'パラメータ域は書き込まれ、2 回の読み戻しでバックアップと一致しました。'
+                    + 'ただし DME が書込みセッションの終了を受け付けず、書込みの状態のままです。'
+                    + 'イグニッションは ON のまま、もう一度 RESTORE を押してください。';
+        }
+        if (reached === 'erased') {
+            const why = code === 'readback-unreliable'
+                ? '書き込んだあとの 2 回の読み戻しが、互いに一致しませんでした。書き込みの成否は分かりません。'
+                : code === 'readback-differs' ? '読み戻した内容が、バックアップと違います。'
+                    : code === 'reads-disagree' ? '消去のあと、同じ場所を 2 回読んだ結果が一致しませんでした。'
+                        : '消去か書き込みの途中で止まりました。';
+            return `${why}パラメータ域は空か、書きかけです。イグニッションは ON のまま、エンジンをかけずに、`
+                + 'もう一度 RESTORE を押してください。消去からやり直します。';
+        }
+        const unchanged = '書き戻しは始めていません。DME は何も変わっていません。';
+        switch (code) {
+            case 'backup-not-full':
+            case 'backup-not-calibration':
+                return `${unchanged}このバックアップのパラメータ域は、書き戻しの元にできる内容ではありません。`;
+            case 'backup-checksum':
+                return `${unchanged}このバックアップのパラメータ域は、チェックサムが合いません。`;
+            case 'other-ecu':
+                return `${unchanged}このバックアップは、この DME のものではありません。`;
+            case 'program-differs':
+                return `${unchanged}DME のプログラムが、バックアップのプログラムと違います。`
+                    + 'このバックアップを取ったあとに、プログラムが書き換えられています。';
+            case 'newer-calibration':
+                return `${unchanged}DME のパラメータ域には、バックアップとは別の、欠けのない内容が入っています。`
+                    + 'バックアップのほうが古いので、上書きしません。';
+            case 'nothing-to-restore':
+                return `${unchanged}パラメータ域はすでにバックアップと同じで、DME は通常の状態です。`
+                    + '前の書き込みのあとでキーを入れ直していなければ、キー OFF → 10秒 → ON をしてください。';
+            case 'program-mode':
+                return `${unchanged}master のブートローダは置換済みで、プログラムの書き込みを待っています。`
+                    + 'ここからパラメータ域だけを戻すことはできません。プログラムの工程を実行してください。';
+            case 'counter':
+                return `${unchanged}フラッシュ回数の記録を読み取れないか、この書き込みに必要な残りがありません。`;
+            case 'reads-disagree':
+                return `${unchanged}同じ場所を 2 回読んだ結果が一致しませんでした。`
+                    + 'ケーブルと接続を確かめて、もう一度 RESTORE を押してください。';
+            // The rest are given only after the erase; before it they can only mean this.
+            case 'check-failed':
+            case 'interrupted':
+            case 'readback-unreliable':
+            case 'readback-differs':
+            case 'finish-refused':
+            case 'reconnect-failed':
+                return `${unchanged}消去の前の確認を最後まで終えられませんでした。`
+                    + '接続を確かめて、もう一度 RESTORE を押してください。';
+        }
+    },
+    restoreLocked: 'このビルドでは、パラメータ域の書き戻しも施錠されています。DME には何も送っていません。',
+    restoreLockedBody:
+        'パラメータ域の消去と書き込みは、ブートローダの工程と同じスイッチで施錠されています。'
+        + 'RESTORE を押すと、DME に何も送らずに止まります。PRACTICE では最後まで通せます。'
+        + '解除には書き込みを有効にしたビルドが要ります。設定では変えられません。',
+
     // --- the write lock ----------------------------------------------------------------------
     lockedTitle: 'ブートローダーへの書き込みはコード内部で施錠されています',
     lockedBody: 'このビルドが実機に対してできる書き込みは FAST ENTRY だけです — '
@@ -385,7 +591,7 @@ const JA = {
     // gets as far as a real seed/key login before the first erase is refused. Nothing is written,
     // which is the part that matters, but "nothing happens" would make a refusal look like a bug.
     lockedHow: 'FLASH は押せますが、消去と書き込みは送信前に拒否されます。'
-        + 'プログラム段ではログインまでは実際に行われ、そこで止まります。'
+        + 'プログラムの工程ではログインまでは実際に行われ、そこで止まります。'
         + '解除には書き込みを有効にしたビルドが要ります。設定では変えられません。',
 
     // --- why the hub is inert. Rendered, never a tooltip: touch has no hover. -----------------
@@ -394,6 +600,7 @@ const JA = {
     hubScrollToAck: '下までスクロールし、内容を読んで確認にチェックしてください。',
     hubCheckingEcu: 'ファイルを実機と照合するまで進めません。VERIFY を押してください。',
     hubWrongEcu: 'このバックアップでは進めません。別のファイルを読み込むか、取り直してください。',
+    hubStoppedConversion: '変換の途中で止まった DME です。変換をやめるなら「パラメータ域を書き戻す」を、続けるなら 2 パス照合で取り直してください。',
     hubNeedsAndroid: 'Android の Chrome が必要です',
     hubNeedsUsb: 'この端末では接続できません。',
 
@@ -505,7 +712,7 @@ const JA = {
 /** Typed from JA so the compiler refuses a missing or renamed key. */
 const EN: typeof JA = {
     railSetup: 'SETUP',
-    railProbe: 'PROBE',
+    railProbe: (processor) => `${processor.toUpperCase()} PROBE`,
     railBootloader: (processor) => `${processor.toUpperCase()} BL`,
     railProgram: 'PROGRAM',
     railPosition: (n, total) => `${n} / ${total}`,
@@ -580,13 +787,16 @@ const EN: typeof JA = {
 
     planTitle: 'The whole job',
     planBody: 'Every stage below, top to bottom. Replacing the bootloaders changes what the DME reports itself to be; writing the program is what puts CSL software on it.',
-    planStageProbe: 'Loader probe',
+    planStageProbe: (processor) => `${processor.toUpperCase()} loader probe`,
     planStageBootloader: (processor) => `${processor.toUpperCase()} bootloader`,
     planWhyProbeFirst:
         'Writing the magic cannot be undone, and there is no rehearsal - the first arming is the '
-        + 'first execution. The only thing that can be chosen is WHAT gets armed first, so this runs '
-        + 'the smallest program that touches no bootloader at all. On success it clears its own '
-        + 'magic, the watchdog resets the DME, and the ECU boots normally again with SA0 unchanged.',
+        + 'first execution. The only thing that can be chosen is WHAT gets armed first, so before '
+        + 'any bootloader is rewritten, both processors run the smallest program that touches no '
+        + 'bootloader at all. The probe clears its own magic and then stays in the loader for '
+        + 'several times as long as a replacement takes (about 15 seconds), recording whether '
+        + 'anything resets the processor while it is there. SA0 does not change by one byte. If '
+        + 'either probe does not pass, the job stops with no bootloader erased.',
     planStageProgram: 'CSL program + parameters',
     doneTitle: 'Every stage is finished',
     doneBody: 'This DME boots the CSL bootloader and runs the CSL program and parameters.',
@@ -679,8 +889,32 @@ const EN: typeof JA = {
     reviewSa0OutsideCrc: 'outside the CRC - the factory checksum never saw it',
     reviewProgramPatchTitle: (bytes: number) => `PROGRAM EDITS (${bytes} B)`,
     reviewProgramWarn: 'The program and calibration areas are erased, then written. If it fails the DME still answers DS2 and it can be written again. The bootloader and the service block are not touched.',
-    stageProbeDone: (processor) =>
-        `The loader ran on the ${processor.toUpperCase()} and cleared its own magic. SA0 is unchanged.`,
+    stageProbeDone: (processor, passes) =>
+        `The loader ran on the ${processor.toUpperCase()} and cleared its own magic. Nothing reset the processor `
+        + `in the 15 seconds or so it then stayed in the loader (all ${passes} checks are recorded). SA0 is unchanged.`,
+    stageProbeRehearsalShort: (processor, passes, total) =>
+        `The ${processor.toUpperCase()} loader cleared its magic, but the checks it records while it stays in `
+        + `the loader stop at ${passes} of ${total}. Something reset this processor while the loader was running. `
+        + 'The same reset during a bootloader rewrite would leave the bootloader half written, and OBD '
+        + 'cannot undo that. Do not go on to the bootloader replacement. The magic is gone, so the next '
+        + 'power-up does not run the loader, and SA0 is unchanged.',
+    stageLoaderDisarmed: (processor) =>
+        `The ${processor.toUpperCase()} loader had not cleared its magic: either it could not write to the `
+        + 'flash, or the ignition was never cycled. The app has erased the sector the loader was '
+        + 'staged in, which removes the magic. This ECU no longer jumps to a loader, and its '
+        + `bootloader is unchanged. The ${processor.toUpperCase()} calibration is now blank. Do not go on to the `
+        + 'bootloader replacement until the cause is known.',
+    stageOutcomeUnknown:
+        'The DME could not be read after the power cycle. A loader may still be running. Leave the '
+        + 'ignition ON - do not touch the key or the cable, do not start the engine - and wait two '
+        + 'minutes. Then reconnect the app and read the ECU again. If the power is cut while a '
+        + 'loader is rewriting the bootloader, OBD cannot undo it.',
+    runLeaveIgnitionOn: 'Leave the ignition ON, touch nothing, wait two minutes, then reconnect.',
+    stageStillArmed: (processor) =>
+        `The magic is still on the ${processor.toUpperCase()}, and the erase that removes it could not be confirmed. `
+        + 'Assume this ECU runs the loader again at its next power-up. Leave the ignition ON, do not touch '
+        + 'the key or the cable, reconnect in the app and run this stage again: it begins by erasing '
+        + 'the sector the loader is in. The reason is in the log.',
     stageProbeMagicLeft:
         'The DME answered, but the magic is still there. The loader either did not run or could not '
         + 'program flash, and this ECU will jump to it again at the next power-up. Do not go on to '
@@ -701,7 +935,18 @@ const EN: typeof JA = {
     programPowerCycleBody: 'Writing and read-back verification passed. As in TUNER: key OFF, wait 10 seconds, then key ON. Keep the engine stopped and press POWER CYCLED. The tool reconnects at 9600 baud and checks IDENT and ECU integrity before completing.',
     programPowerCyclePending: 'Completion requires key OFF, a 10-second wait, key ON and a fresh IDENT.',
     runNeedsReconnect: 'Further writes are blocked. Save the log, reconnect the app, and inspect IDENT and read-back. A failed connection check does not establish that another erase is needed.',
-    powerCycleBody: 'Switch it off, wait 10 seconds, switch it back on. Then press POWER CYCLED. This is where the DME runs the loader.',
+    powerCycleBody: (seconds) =>
+        'Switch it off, wait 10 seconds, switch it back on. Do not start the engine. Then press '
+        + 'POWER CYCLED. The DME runs the loader the moment the ignition comes on. After you press, '
+        + `the app sends nothing to the DME for ${seconds} seconds. Do not touch the key or the cable `
+        + 'during that time.',
+    quietTitle: 'Waiting for the loader to finish',
+    quietBody: (seconds) =>
+        `${seconds} seconds left. The app sends nothing while the DME is running the loader.`,
+    quietWarnTitle: 'Do not touch anything',
+    quietWarn: 'Leave the ignition ON. Do not turn the key, start the engine, unplug the cable or '
+        + 'disconnect the supply. If the power is cut now, the bootloader is left half written and '
+        + 'OBD cannot undo it.',
     powerCycleNoCancel: 'The DME is armed by now. Abandoning this does not disarm it - the loader still runs at the next power-up.',
 
     targetWhySlaveFirst: 'This stage replaces the slave bootloader. The DME keeps answering DS2 throughout, so a failure here is reported rather than leaving a silent ECU.',
@@ -718,6 +963,10 @@ const EN: typeof JA = {
     speedFast: 'FAST ENTRY (125000)',
     speedFastWhy: 'Erases the 8 KiB Free Identifiers sector, puts its contents straight back, and enters a programming session that way.',
     speedFastCost: 'Costs one flash-counter slot.',
+    speedFastMidConversion:
+        'FAST ENTRY is not available on a DME part-way through a conversion (after the MASTER bootloader is replaced, '
+        + 'before a program is written). Choosing it erases nothing and goes on at 9600. It applies when a program is '
+        + 'written again to a DME in normal mode.',
     speedFastLockedBlankBlock: 'FAST ENTRY works out what must survive the erase from the backup, and this capture\'s Free Identifiers sector is blank.',
     speedFastLockedByWriteLock: 'This build locks writes to real hardware, and FAST ENTRY needs an '
         + 'erase. It is selectable in PRACTICE.',
@@ -738,7 +987,8 @@ const EN: typeof JA = {
     reviewProbeProvesEntry: 'The reset handler actually reaches the loader at 0x8000',
     reviewProbeProvesRam: 'The SRAM array can be enabled from the state the RESET instruction leaves',
     reviewProbeProvesStub: 'A stub copied into RAM runs',
-    reviewProbeProvesFlash: 'A flash program cycle succeeds at the reset chip-select timings',
+    reviewProbeProvesFlash: 'A flash program cycle succeeds with the chip selects set the way BMW\'s bootloader sets them',
+    reviewProbeProvesDwell: 'Nothing resets this processor while it stays in the loader for about 15 seconds after disarming',
     reviewProbeMagic:
         'Writing the magic is exactly the same act as in a replacement, and exactly as dangerous. '
         + 'From that moment this DME jumps to the loader on every power-up, and if the loader does '
@@ -758,6 +1008,140 @@ const EN: typeof JA = {
     flashArmed: 'FLASH starts it. There is no cancel once it begins.',
     flashNoCancel: 'Running. Do not unplug the cable. Do not switch off the ignition.',
     phaseName: (phase) => PHASE_EN[phase as ExecutorPhase] ?? phase.toUpperCase(),
+
+    railRestore: 'RESTORE',
+    planStageRestore: 'Calibration, back from the first backup',
+    restoreOffer: 'Write the calibration back',
+    restoreOfferPlan:
+        'To stop the conversion here, write the calibration back from the first backup. '
+        + 'A probe or bootloader stage erases the calibration to put its loader there, and a stage '
+        + 'that passed does not put it back. Do not start the engine until it is written back.',
+    restoreOfferBackup: (slaveReplaced) => (slaveReplaced
+        ? 'This file differs from the DME in the calibration, the flash counter and the SLAVE bootloader, '
+            + 'which is replaced: a DME whose conversion stopped part-way. The calibration can be written '
+            + 'back from this file. The SLAVE bootloader stays replaced.'
+        : 'This file differs from the DME only in the calibration and the flash counter: '
+            + 'a DME whose conversion stopped part-way. The calibration can be written back from this file.'),
+    restoreSourceUnusable: (checksum) => (checksum
+        ? 'The calibration in this backup does not pass its checksum. '
+            + 'It is not used as the source, so that damaged content is not written to the DME.'
+        : 'The calibration in this backup was read out part-way through a conversion, so it cannot be '
+            + 'what is written back. Load the first backup: the file saved before the conversion began.'),
+    backupFileStopped: (slaveReplaced) => (slaveReplaced
+        ? 'Same car, with a conversion stopped part-way and the SLAVE bootloader replaced. '
+            + '"Write the calibration back" puts this file\'s calibration back.'
+        : 'Same car. Only the calibration differs: a conversion that stopped part-way. '
+            + '"Write the calibration back" puts this file\'s calibration back.'),
+    reviewRestoreTitle: 'Final check - calibration restore',
+    reviewRestoreWhat:
+        'The calibration sectors of both processors (32 KiB each) are erased and written with what the '
+        + 'first backup holds. They are then read back twice and compared with the backup, and only when '
+        + 'they match is the programming session closed. The bootloaders, the program and the service '
+        + 'block are not written.',
+    reviewRestoreChecksTitle: 'Checked before anything is erased',
+    reviewRestoreCheckEcu: 'This is the DME the backup was taken from',
+    reviewRestoreCheckProgram: (places) =>
+        `The program on the DME is the backup's program (sampled at ${places} places)`,
+    reviewRestoreCheckCounter: 'The flash counter has room for this write',
+    reviewRestoreCheckNewer: 'The calibration on the DME is not a newer one than the backup\'s',
+    reviewRestoreRefuses:
+        'If any one of these does not hold, it stops with nothing erased. It also stops when the '
+        + 'master\'s bootloader is already replaced and waiting for a program: from there the only way '
+        + 'on is the program stage.',
+    reviewRestoreCounter:
+        'Uses one flash-counter slot on each processor (two when the DME starts from normal mode). '
+        + 'Starting a conversion again afterwards needs at least 10 left.',
+    reviewRestoreIfItStopsTitle: 'If it stops part-way',
+    reviewRestoreIfItStops:
+        'If it stops after the erase, the calibration is empty or half written. This stage does not '
+        + 'write a bootloader, so the DME goes on answering DS2 and it can be done again over OBD. '
+        + 'Leave the ignition ON, keep the engine stopped, and press RESTORE again: it starts over from the erase.',
+    reviewRestoreAfterTitle: 'The DME afterwards',
+    reviewRestoreAfter:
+        'The calibration is the first backup\'s again and the DME is back in normal mode. '
+        + 'The bootloaders stay as they are now.',
+    reviewRestoreMixed: (processor) =>
+        `The ${processor.toUpperCase()} bootloader stays replaced. Whether the engine runs normally with the `
+        + 'two processors carrying different bootloaders has not been seen on a car.',
+    restoreReady:
+        'RESTORE starts it. It begins by reading only, and stops with nothing erased if anything does '
+        + 'not match. Once the erase has begun there is no cancel.',
+    restorePowerCycleBody:
+        'The calibration is written and read back twice against the backup, and the programming session '
+        + 'is closed. Key OFF, wait 10 seconds, then key ON. Keep the engine stopped and press POWER CYCLED. '
+        + 'The tool reconnects and checks IDENT and the DME self-check before calling this complete.',
+    restorePowerCyclePending: 'Not complete until key OFF, a 10-second wait, key ON and a fresh IDENT.',
+    restoreDone: (bytes) =>
+        `The calibration, ${bytes.toLocaleString()} bytes, matches the first backup, and IDENT and the DME `
+        + 'self-check passed after the ignition cycle. The bootloaders and the program were not written.',
+    restoreDoneOtherFault:
+        'The DME self-check also reports a fault in an area this stage did not write (a bootloader or the program). See the log.',
+    restoreDoneFromFile:
+        'To go on with a conversion, take a fresh two-pass backup first: the flash counter has advanced, '
+        + 'so the loaded file no longer matches the DME byte for byte.',
+    restoreDataFault:
+        'The calibration read back as the backup, but the DME self-check reports a fault in it. '
+        + 'This is not called complete. Keep the engine stopped and save the log.',
+    restoreCheckUnavailable:
+        'Writing, read-back and the fresh IDENT passed, but the DME self-check does not answer after the '
+        + 'ignition cycle. This is not called complete. Keep the engine stopped, reconnect and check. '
+        + 'Another erase is not necessarily needed.',
+    restoreStopped: (code, reached) => {
+        if (reached === 'written') {
+            return code === 'reconnect-failed'
+                ? 'The calibration is written and compared, and the programming session is closed. After the '
+                    + 'ignition cycle the DME could not be heard. Keep the engine stopped, reconnect the app and '
+                    + 'check with IDENT. Another erase is not needed.'
+                : 'The calibration is written and read back twice as the backup. But the DME did not accept the '
+                    + 'end of the programming session and is still in it. Leave the ignition ON and press RESTORE again.';
+        }
+        if (reached === 'erased') {
+            const why = code === 'readback-unreliable'
+                ? 'The two read-back passes after the write did not agree with each other, so they say nothing about the write.'
+                : code === 'readback-differs' ? 'What was read back is not the backup\'s calibration.'
+                    : code === 'reads-disagree' ? 'After the erase, two reads of the same place did not agree.'
+                        : 'It stopped during the erase or the write.';
+            return `${why} The calibration is empty or half written. Leave the ignition ON, keep the engine `
+                + 'stopped, and press RESTORE again: it starts over from the erase.';
+        }
+        const unchanged = 'The restore did not start. Nothing on the DME has changed. ';
+        switch (code) {
+            case 'backup-not-full':
+            case 'backup-not-calibration':
+                return `${unchanged}The calibration in this backup is not something that can be written back.`;
+            case 'backup-checksum':
+                return `${unchanged}The calibration in this backup does not pass its checksum.`;
+            case 'other-ecu':
+                return `${unchanged}This backup is not from this DME.`;
+            case 'program-differs':
+                return `${unchanged}The program on the DME is not the backup's: it has been rewritten since this backup was taken.`;
+            case 'newer-calibration':
+                return `${unchanged}The DME holds a complete calibration that is not the backup's. `
+                    + 'The backup is the older one, so it is not written over it.';
+            case 'nothing-to-restore':
+                return `${unchanged}The calibration already matches the backup and the DME is in normal mode. `
+                    + 'If the ignition has not been cycled since the last write: key OFF, 10 seconds, key ON.';
+            case 'program-mode':
+                return `${unchanged}The master's bootloader is already replaced and it is waiting for a program. `
+                    + 'The calibration alone cannot be put back from here. Run the program stage.';
+            case 'counter':
+                return `${unchanged}The flash counter cannot be read, or does not have the room this write needs.`;
+            case 'reads-disagree':
+                return `${unchanged}Two reads of the same place did not agree. Check the cable and the connection, then press RESTORE again.`;
+            case 'check-failed':
+            case 'interrupted':
+            case 'readback-unreliable':
+            case 'readback-differs':
+            case 'finish-refused':
+            case 'reconnect-failed':
+                return `${unchanged}The checks before the erase could not be finished. Check the connection, then press RESTORE again.`;
+        }
+    },
+    restoreLocked: 'The calibration restore is locked in this build as well. Nothing was sent to the DME.',
+    restoreLockedBody:
+        'Erasing and writing the calibration is locked by the same switch as the bootloader stages. '
+        + 'RESTORE stops before anything is sent to the DME. PRACTICE runs it to the end. '
+        + 'Unlocking takes a build with writes enabled; no setting changes it.',
 
     lockedTitle: 'Writing the bootloader is locked inside the code',
     lockedBody: 'The only write this build can make to a real car is FAST ENTRY - erasing the '
@@ -843,6 +1227,7 @@ const EN: typeof JA = {
     hubScrollToAck: 'Scroll down, read it, and tick the confirmation.',
     hubCheckingEcu: 'This file has not been checked against the DME yet. Press VERIFY.',
     hubWrongEcu: 'This backup is not from this ECU. Load a different file, or take a fresh capture.',
+    hubStoppedConversion: 'A conversion stopped part-way. To stop: "Write the calibration back". To go on: a fresh two-pass capture.',
     hubNeedsAndroid: 'Chrome for Android is required',
     hubNeedsUsb: 'This browser cannot open the cable.',
 

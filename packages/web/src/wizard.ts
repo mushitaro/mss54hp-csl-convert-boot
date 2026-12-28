@@ -28,6 +28,15 @@ export const SETUP_STEPS = ['LINK', 'IDENT', 'BACKUP'] as const;
 export const BOOTLOADER_STAGE_STEPS = ['PLAN', 'REVIEW', 'RUN'] as const;
 export const PROBE_STAGE_STEPS = BOOTLOADER_STAGE_STEPS;
 export const PROGRAM_STAGE_STEPS = ['PLAN', 'PATCH', 'SPEED', 'REVIEW', 'RUN'] as const;
+/**
+ * Writing the calibration back walks the same three steps as a bootloader stage.
+ *
+ * It is offered on PLAN, and PLAN is where BACK from its REVIEW lands. When it is offered on
+ * BACKUP instead - a loaded file that differs from the DME only in its calibration - PLAN is not
+ * reachable, and BACK walks past it to BACKUP by the rule `goBack` already follows. There is no
+ * PATCH and no SPEED: it writes the backup's bytes and nothing is chosen.
+ */
+export const RESTORE_STAGE_STEPS = BOOTLOADER_STAGE_STEPS;
 
 export const STEPS = [
     'LINK', 'IDENT', 'BACKUP', 'PLAN', 'PATCH', 'SPEED', 'REVIEW', 'RUN',
@@ -42,8 +51,34 @@ export type StepId = (typeof STEPS)[number];
  * the state the RESET instruction leaves, and that a flash program cycle succeeds at the reset
  * chip-select timings. Every one of those is something a replacement loader must also get right,
  * and the replacement gets to be wrong about them only once.
+ *
+ * `restore` is not one of the job's stages and is never in its list. It is the way out of a
+ * conversion that is not going to be finished: the calibration, written back from the first
+ * backup. The operator chooses it; it is never the "next" stage.
  */
-export type StageKind = 'probe' | 'bootloader' | 'program';
+export type StageKind = 'probe' | 'bootloader' | 'program' | 'restore';
+
+/**
+ * Whether a stage of this kind writes the magic, so that the ignition cycle it asks for is the one
+ * that runs a loader.
+ *
+ * A `switch` over the union, with no default: the screens that say "the DME is armed, there is no
+ * cancel" ask this, and a kind added later has to be given an answer here before the build passes.
+ * The two-way test it replaces (`kind !== 'program'`) would have shown the arming warning over a
+ * calibration restore. No stage at all answers true, as it did before: a warning too many is the
+ * safer mistake.
+ */
+export function stageArmsLoader(kind: StageKind | undefined): boolean {
+    switch (kind) {
+        case 'probe':
+        case 'bootloader':
+        case undefined:
+            return true;
+        case 'program':
+        case 'restore':
+            return false;
+    }
+}
 
 export function isSetupStep(step: StepId): boolean {
     return (SETUP_STEPS as readonly string[]).includes(step);
@@ -54,6 +89,7 @@ export function stageSteps(kind: StageKind | undefined): readonly StepId[] {
     switch (kind) {
         case 'program': return PROGRAM_STAGE_STEPS;
         case 'probe': return PROBE_STAGE_STEPS;
+        case 'restore': return RESTORE_STAGE_STEPS;
         default: return BOOTLOADER_STAGE_STEPS;
     }
 }

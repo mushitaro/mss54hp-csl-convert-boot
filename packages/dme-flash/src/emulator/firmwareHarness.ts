@@ -1,14 +1,24 @@
 /** Execute resident routines without substituting helper return values. Peripheral
  * registers and NOR timing retain Machine's documented modelling limitations. */
 import { Cpu32 } from './cpu32';
-import { Machine, SIM } from './machine';
+import { Machine } from './machine';
 
 export function firmwareRig(image: Uint8Array) {
     const machine = new Machine(image, { watchdogInstructions: 5_000_000 });
-    machine.enableRamLikeFirmware();
-    // Bootloader TRAMBAR=FFD0 maps the 4 KiB page at FFD000.
-    machine.writeWord(SIM.CSORBT, 0x68f0);
-    machine.writeWord(SIM.CSOR0, 0);
+    // Everything the resident init has done by the time it reaches a command handler: the pin
+    // assignment and CS0's block (0x3F0, 0x410), both option registers (0x408, 0x418), RAM, and
+    // TRAMBAR = FFD0 mapping the 4 KiB page at FFD000. The flash dispatcher switches the two
+    // option registers itself, so a routine called from here has to earn its own writes.
+    machine.enterAsResidentInitLeavesIt();
+    // The hardware class the reset code detects at 0x496. It writes a pattern to 0x13FFF0 and
+    // reads it back; with nothing there to hold it - a production ECU - it stores 1 in both of
+    // these bytes and the bootloader runs from internal RAM. With bit 0 clear the WRITE handler
+    // and the calibration erase also call dispatcher function 8 (0x36E2), which stores words
+    // straight into the calibration block with no unlock sequence and CSBOOT made writable: the
+    // path for a development board whose calibration is RAM. Leaving this 0 ran that path on
+    // every test, and nothing showed it until the machine stopped letting such a write through.
+    machine.writeByte(0xffe50c, 1);
+    machine.writeByte(0xffe50d, 1);
     const cpu = new Cpu32(machine);
     const writeLong = (a: number, v: number) => {
         machine.writeWord(a, v >>> 16); machine.writeWord(a + 2, v & 0xffff);

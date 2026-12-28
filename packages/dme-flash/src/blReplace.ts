@@ -15,8 +15,10 @@
  *   write-staged           segment 0x02, ascending, the magic in the LAST chunk
  *   verify-staged          read the sector back and compare byte for byte
  *   arm                    (the magic is already written; this step names the moment)
- *   power-cycle            the reset handler runs the loader
- *   read-after             capture SA0 again and compare against the intended image
+ *   power-cycle            the reset handler runs the loader; the host then sends nothing for
+ *                          `LOADER_QUIET_MS`
+ *   read-after             capture SA0 again and compare against the intended image; read the
+ *                          magic, and erase the staged sector if the loader left it set
  *   restore-calibration    put a real calibration back through the ordinary path
  *
  * `verify-staged` sits between the write and the arming for a reason. The magic is checked by
@@ -159,9 +161,10 @@ export function planBlReplace(sector: StagedSector, chunkSize = WRITE_CHUNK_MAX)
         {
             kind: 'read-after',
             note: probing
-                ? 'a DS2 answer at all is the result: the reset handler runs before the K-line'
-                  + ' comes up, so a DME that talks has already cleared its own magic. Read the'
-                  + ' magic to confirm it directly, and SA0 to confirm nothing touched it.'
+                ? 'after the quiet period: read the magic on the armed processor (an answer over DS2'
+                  + ' is not evidence it is gone - a loader that cannot clear it hands over to the'
+                  + ' bootloader), count the rehearsal marks, and read SA0 to confirm nothing'
+                  + ' touched it. A magic still set is removed by erasing the staged sector.'
                 : `re-read SA0 (${SA0_LENGTH} bytes) and compare against the intended image;`
                   + ' also read the encoding checksum and require the boot-sector bit to be clear',
             ds2Address: 0,

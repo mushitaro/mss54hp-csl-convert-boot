@@ -725,6 +725,32 @@ export class Cpu32 {
         throw new UnimplementedOpcodeError(op, pc0);
     }
 
+    /**
+     * Take an exception between two instructions, as the silicon would.
+     *
+     * This core raises none by itself - an opcode it does not know throws, on purpose. But a
+     * loader's exception handling is exactly the part nobody can try on an ECU, so a harness has
+     * to be able to deliver one: an interrupt the mask does not stop, a bus error, a stray opcode.
+     *
+     * The frame is the four-word format $0 that CPU32 stacks for interrupts and traps: status
+     * register, return address, then format and vector offset. A bus error stacks more, but a
+     * handler that only ever leaves - which is all a loader's does - cannot tell them apart.
+     */
+    raiseException(vector: number): void {
+        const status = this.sr;
+        this.supervisor = true;
+        const push16 = (value: number): void => {
+            this.a[7] = u32((this.a[7] ?? 0) - 2);
+            this.bus.writeWord(this.a[7]!, u16(value));
+        };
+        push16((vector & 0xff) << 2);       // format $0, vector offset
+        push16(this.pc);
+        push16(this.pc >>> 16);
+        push16(status);
+        const at = u32(this.vbr + ((vector & 0xff) << 2));
+        this.pc = u32((this.bus.readWord(at) << 16) | this.bus.readWord(at + 2));
+    }
+
     /** Run until `predicate` is true, halted, or the instruction budget is exhausted. */
     run(predicate: () => boolean, maxInstructions = 5_000_000): void {
         const limit = this.instructions + maxInstructions;

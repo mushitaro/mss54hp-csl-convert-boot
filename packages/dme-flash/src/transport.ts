@@ -185,6 +185,17 @@ export class Ds2Link {
     }
 
     /**
+     * Wait, sending nothing, on the same clock the retries use.
+     *
+     * A caller that has to keep the line silent for a known time - a DME running a staged loader -
+     * waits here rather than on a timer of its own, so a test that replaces the clock replaces
+     * this wait with it.
+     */
+    pause(ms: number): Promise<void> {
+        return this.delay(ms);
+    }
+
+    /**
      * Send one telegram and read its reply.
      *
      * `data` starts with the command byte. The frame, the echo and the reply are all handled

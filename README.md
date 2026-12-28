@@ -36,9 +36,9 @@ Anyone, without a sign-in:
 - **Identify the DME** (IDENT): the program number, which bootloader each processor carries and its CRC, and the DME's own self-check.
 - **Back up the whole 1 MiB** (BACKUP), both processors, with the boot sectors and the service block (VIN, AIF, flash counter) that no distributed file has. Two passes are compared: about 27 minutes on a car. 24 bytes the firmware refuses to read out are not in it.
 - **Verify a saved backup against the car**, whole, in one pass: about 14 minutes. It says whether the file is from this DME, and which sectors have been rewritten since.
-- **See the whole job** (PLAN): the loader probe, the two bootloaders, the program and the parameters. The next stage is read off the DME.
+- **See the whole job** (PLAN): the loader probe on each of the two processors, the two bootloaders, the program and the parameters. The next stage is read off the DME.
 - **Choose what would be written**: one of the six CSL builds BMW shipped, the factory program or the community patch (verified against the factory file first), and what the car has fitted (MAP sensor, snorkel flap, camshafts).
-- **Run all of it in PRACTICE**, to the end, including the ignition cycles.
+- **Run all of it in PRACTICE**, to the end, including the ignition cycles - and the stage (RESTORE) that writes the first backup's calibration back when a conversion is stopped part-way.
 - **Save** the backup and the log to files.
 
 With MOROMI, signed in, also:
@@ -49,15 +49,16 @@ With MOROMI, signed in, also:
 ## Safety
 
 - Writes to the car: nothing. `HARDWARE_WRITE_ENABLED` and `FAST_ENTRY_WRITE_ENABLED` are both `false` (`packages/dme-flash/src/writeLock.ts`). Every erase and write is refused before it is sent, whoever is signed in. No setting changes that.
-- Cannot be undone: nothing in this build. In the conversion this tool aims at, writing the loader's magic is the point of no return: if the loader then fails, only BDM brings the DME back.
-- Not proven on a car: the bootloader replacement and the whole conversion. What was checked, and what was not: [safety review](docs/safety-review-2026-10-06.md), [verification on a PC](docs/offline-verification-2026-10-06.md).
+- Cannot be undone: nothing in this build. In the conversion this tool aims at, writing the loader's magic is the point of no return. A loader that runs but cannot write hands the DME back to its own bootloader, and the app then removes the magic; a loader that does not run at all, or power lost while the bootloader is being rewritten, leaves only BDM.
+- Stopping part-way: the loader probe and the bootloader replacement both begin by erasing a calibration, so a conversion that stops leaves it blank or holding what the loader left there. The app has a stage (RESTORE) that writes the first backup's calibration back. Before it erases anything it checks that the backup is this DME's, that the program is the same, and that the flash counter has room; if any one of those does not hold, it erases nothing. Once the MASTER bootloader has been replaced it cannot be used, and the only way on is to write the program. This stage is not proven on a car either.
+- Not proven on a car: the bootloader replacement and the whole conversion. What was checked, and what was not: [safety review, 2026-12-28](docs/safety-review-2026-12-28.md), and before it [safety review](docs/safety-review-2026-10-06.md) and [verification on a PC](docs/offline-verification-2026-10-06.md).
 - Keep the first backup you take. Use it entirely at your own risk; the app asks you to agree to that before it opens, signed in or not.
 - PRACTICE simulates the DME, not the code: the same session, framing and refusals run. Its files are named `PRACTICE_NOT-A-CAR_…`.
 - A person grants a new device, on the screen. The AI does not.
 
 ## How it works
 
-- `packages/dme-flash`: the DS2 link, the region table, backups, the image builder, the bootloader replacement, the write lock, and a CPU32 + Am29F400BB emulator that BMW's own stubs run on.
+- `packages/dme-flash`: the DS2 link, the region table, backups, the image builder, the bootloader replacement, the calibration restore, the write lock, and a CPU32 + Am29F400BB emulator that BMW's own stubs run on.
 - `packages/web`: one wizard (Vite + React). `App.tsx` derives the hub from state and has one write path; `copy.ts` holds every sentence in both languages, and `acwCopy.ts` the family's.
 - `packages/web/src/ownerApi.ts`: the one way to the API. `functions/`: the gate (a copy of tsunagi-m3's, byte for byte), the files that are for owners only, and the API; every query is by owner.
 - `tools/loader`: the probe and the replacement loader, in assembly. `tools/analysis`: the disassembly and independent checks.
