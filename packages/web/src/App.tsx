@@ -16,7 +16,7 @@
  * that arms an ECU with its own copy of the warnings.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PlugZap, Fingerprint, HardDriveDownload, ShieldCheck, ArrowRight, Flame, Check } from 'lucide-react';
+import { PlugZap, Fingerprint, HardDriveDownload, ShieldCheck, ArrowRight, Flame, Check, RotateCcw } from 'lucide-react';
 import {
     Ds2Session, WriteLockedError, HARDWARE_WRITE_ENABLED, FAST_ENTRY_WRITE_ENABLED,
     FAST_READ_BAUD, buildPreservationPlan, serviceBlockMatches, planBytes,
@@ -29,19 +29,24 @@ import {
     type SpDatenSet, type SpDatenVariant,
     realSecondsFor, runBlReplace, runFlash, planFlash, withSimulatedEcu,
     planBlReplace, assertBlReplaceable, buildProbeSector, planProbe,
+    PROBE_PASSES, LoaderOutcomeUnknownError, LoaderStillArmedError,
     FULL_IMAGE_LENGTH, planWholeDmeRead, processorImageBase,
     compareReads, describeImageOffsets, CENSORED_RANGE,
+    runCalibrationRestore, CalibrationRestoreError, inspectRestoreSource, classifyStoppedConversion,
+    programSampleOffsets, STAGED_SECTOR_LENGTH,
     type PatchedBootloader,
 } from 'dme-flash';
 import { assemble } from '../../dme-flash/src/emulator/asm68k';
 import replaceSource from '../../../tools/loader/replace.s?raw';
 import probeSource from '../../../tools/loader/probe.s?raw';
 import { Led, Wordmark, Notice, Hub, SubActions, SubAction, Progress, EventLog, useEdgeFade, type HubConfig, type LinkState, type NoticeKind } from './components';
-import { SETUP_STEPS, isSetupStep, stageSteps, walkOrder, type StepId } from './wizard';
+import { SETUP_STEPS, isSetupStep, stageArmsLoader, stageSteps, walkOrder, type StepId } from './wizard';
+import { afterRestoreStop, recaptureOffered, restoreOfferedOn, type RestoreOrigin } from './restoreChoice';
+import { progressDue, type ProgressShown } from './progressGate';
 import { useScreenWakeLock } from './wakeLock';
 import {
     LinkStep, IdentStep, BackupStep, PlanStep, PatchStep, SpeedStep, ReviewStep, RunStep, DoneStep,
-    type BackupMode, type Speed, type IdentView, type ReviewFacts,
+    type BackupMode, type Speed, type IdentView, type ReviewFacts, type JobStage,
 } from './steps';
 import { t } from './copy';
 import {
@@ -79,6 +84,14 @@ interface Busy {
     done: number;
     total: number;
 }
+
+/**
+ * Writing the calibration back, as the stage in front of the operator.
+ *
+ * Not in the job's list and never derived from the DME: it stands in for `job.next` only while
+ * the operator has chosen it (see `restoring`).
+ */
+const RESTORE_STAGE: JobStage = { id: 'restore', kind: 'restore', processor: undefined, done: false };
 
 /**
  * How often the progress bar is allowed to re-render.
@@ -167,7 +180,16 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      * exactly how a file loaded from another ECU reached the review screen: everything downstream
      * read "not a failure" as "confirmed".
      */
-    const [ecuMatch, setEcuMatch] = useState<{ same: boolean; reason: string } | null>(null);
+    const [ecuMatch, setEcuMatch] = useState<{
+        same: boolean; reason: string;
+        /**
+         * The whole file was compared, and it differs from this DME the way a conversion that
+         * stopped makes it differ: in the calibration, and - after the slave's bootloader stage -
+         * in that bootloader (`classifyStoppedConversion`). Part of the verdict it belongs to, so
+         * it cannot outlive it - every other outcome replaces this object without it.
+         */
+        stopped?: 'calibration-only' | 'calibration-and-slave-bootloader';
+    } | null>(null);
     const [updateWaiting, setUpdateWaiting] = useState(false);
     /**
      * The owner gate's view of this browser (preview only). `unknown` - offline, m3 down - is not
@@ -241,18 +263,45 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     /** Set when the program stage has been run in THIS session - see the note on `job`. */
     const [programDone, setProgramDone] = useState(false);
     /**
-     * Set when the probe has been run in THIS session.
+     * Which processors the probe has passed on, in THIS session.
      *
-     * Session-scoped for the same reason the program stage is, and for a sharper one: a successful
-     * probe leaves the DME byte-for-byte as it found it, so there is deliberately nothing on the
-     * ECU that records it. A stored claim would be a claim nothing could check.
+     * Session-scoped for the same reason the program stage is: nothing durable on the ECU says a
+     * probe passed. Its marks sit in a calibration sector the next stage erases, and a stored
+     * claim would be a claim nothing could check.
      */
-    const [probeDone, setProbeDone] = useState(false);
+    const [probed, setProbed] = useState<{ slave: boolean; master: boolean }>({ slave: false, master: false });
     const [runFailed, setRunFailed] = useState(false);
+    /**
+     * True when a run ended without being able to read the DME after the power cycle.
+     *
+     * Kept apart from `runFailed` because what the operator must do is different, and the
+     * difference is the whole point: not "reconnect", which at a car is a short step from cycling
+     * the key, but "leave the ignition on and wait". A loader may still be running.
+     */
+    const [outcomeUnknown, setOutcomeUnknown] = useState(false);
+    /** Seconds left of the silence after a power cycle, while a loader may be running. */
+    const [quietSeconds, setQuietSeconds] = useState<number | null>(null);
     /** True while the run is stopped waiting for a human to cycle the ignition. */
     const [awaitingPowerCycle, setAwaitingPowerCycle] = useState(false);
     /** True while the session is talking to a simulator instead of a car. */
     const [practice, setPractice] = useState(false);
+    /**
+     * Set while the operator is on the way to writing the calibration back: the step they chose
+     * it on, which is where they are returned to.
+     *
+     * It lives only on REVIEW and RUN. `leaveRestore` and the effect under `stage` keep that true
+     * from both sides, because the alternative is a REVIEW that changes which stage it describes
+     * under an acknowledgement the operator gave for another one.
+     */
+    const [restoring, setRestoring] = useState<RestoreOrigin | null>(null);
+    /**
+     * True once a stage that erases the calibration has been started in THIS session.
+     *
+     * What makes the restore worth offering on PLAN. Session-scoped like `probed`: PLAN is only
+     * reachable with a capture that matched this DME, so whatever separates the two now was done
+     * here. After a reconnect the same fact is found by comparing the saved file (BACKUP).
+     */
+    const [calibrationTouched, setCalibrationTouched] = useState(false);
 
     useEffect(() => { onUpdateAvailable?.(() => setUpdateWaiting(true)); }, [onUpdateAvailable]);
     // What the service worker is told when it asks whether an update may download now. Connected
@@ -369,7 +418,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     const job = useMemo(() => {
         const stages = [
             /**
-             * The probe, first and not optional.
+             * The probes, first and not optional - one per processor, both before any bootloader.
              *
              * Arming is the irreversible act, and there is no rehearsal for it: the magic is checked
              * by the reset handler before the SIM, the stack or the K-line come up, so the first
@@ -377,13 +426,22 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
              * smallest program that proves the machine setup works, touches no bootloader, and
              * clears its own magic is a far better first thing than a 16 KiB SA0 rewrite.
              *
-             * Marked done by having been run in this session, like the program stage and for the
-             * same reason: the probe deliberately leaves the ECU exactly as it found it, so there
-             * is nothing on the DME to read back that would say it happened. Re-running it costs a
-             * couple of minutes and proves the same thing again, which is better than claiming a
-             * state nothing checked.
+             * Both processors, because what the probe finds out belongs to the processor it ran
+             * on. With only the slave probed, the first loader the master ever executed was the
+             * one rewriting its bootloader - and the master is the processor whose failure takes
+             * the K-line with it. And both before either replacement, so that nothing is erased
+             * until everything that can be learned for free has been.
+             *
+             * Not asked of a processor whose bootloader is already the CSL one: there is nothing
+             * left to replace there, so nothing a probe could protect, and arming is never free.
+             * Otherwise marked done by having passed in this session, like the program stage.
              */
-            { id: 'probe', kind: 'probe' as const, processor: 'slave' as const, done: probeDone },
+            ...(['slave', 'master'] as const).map((processor) => ({
+                id: `probe-${processor}`,
+                kind: 'probe' as const,
+                processor,
+                done: probed[processor] || conversion.done.includes(processor),
+            })),
             ...(['slave', 'master'] as const).map((processor) => ({
                 id: `bootloader-${processor}`,
                 kind: 'bootloader' as const,
@@ -393,7 +451,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             { id: 'program', kind: 'program' as const, processor: undefined, done: programDone },
         ];
         return { stages, next: stages.find((stage) => !stage.done) ?? null, blocked: conversion.blocked };
-    }, [conversion, programDone, probeDone]);
+    }, [conversion, programDone, probed]);
 
     /**
      * The 1 MiB the program stage writes: the chosen factory build, edited for the car's hardware.
@@ -426,7 +484,23 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
 
     const programSource = program && 'image' in program ? program.image : null;
 
-    const stage = job.next;
+    const stage: JobStage | null = restoring ? RESTORE_STAGE : job.next;
+
+    /** Out of the restore, to a step that is not REVIEW or RUN, with no acknowledgement carried. */
+    const leaveRestore = useCallback((to: RestoreOrigin) => {
+        setRestoring(null);
+        setAcked(false);
+        setStep(to);
+    }, []);
+    // The same rule from the other side: BACK, the guard or anything else that moves the step off
+    // the restore's two screens ends the choice, and takes the acknowledgement with it. Without
+    // this, a tick given on the restore's REVIEW would still be set on the next stage's.
+    useEffect(() => {
+        if (restoring && step !== 'REVIEW' && step !== 'RUN') {
+            setRestoring(null);
+            setAcked(false);
+        }
+    }, [restoring, step]);
 
     /**
      * Progress updates, rate-limited to one every PROGRESS_INTERVAL_MS.
@@ -439,7 +513,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      *
      * A progress bar cannot show more than the display refreshes anyway, so nothing is lost. The
      * final update is forced through so the bar always lands on its total rather than stopping at
-     * whatever the last tick happened to catch.
+     * whatever the last tick happened to catch. A change of phase is never dropped either
+     * (`progressGate.ts`): the phase is what the screen says the DME is doing.
      */
     useEffect(() => {
         busyRef.current = busy !== null;
@@ -450,11 +525,11 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         if (busy !== null && document.hidden) setWentHidden(true);
     }, [busy]);
 
-    const lastProgress = useRef(0);
+    const lastProgress = useRef<ProgressShown>({ at: 0, phase: null });
     const showProgress = useCallback((next: Busy, force = false) => {
         const now = performance.now();
-        if (!force && now - lastProgress.current < PROGRESS_INTERVAL_MS) return;
-        lastProgress.current = now;
+        if (!progressDue(lastProgress.current, next.phase, now, PROGRESS_INTERVAL_MS, force)) return;
+        lastProgress.current = { at: now, phase: next.phase };
         setBusy(next);
     }, []);
 
@@ -493,15 +568,18 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     const rail = useMemo(() => {
         const groups = [
             { key: 'setup', label: c.railSetup, steps: SETUP_STEPS as readonly StepId[] },
-            ...job.stages.map((x) => ({
-                key: x.id,
-                label: x.kind === 'program' ? c.railProgram
-                    : x.kind === 'probe' ? c.railProbe
-                        : c.railBootloader(x.processor ?? ''),
-                // From the same function the walking order comes from. Two places deciding which
-                // steps a stage has is how the rail and the BACK button come to disagree.
-                steps: stageSteps(x.kind),
-            })),
+            // The restore is not one of the job's stages, so while it is chosen the rail shows it
+            // in their place: the setup, then its own three steps.
+            ...(restoring ? [{ key: RESTORE_STAGE.id, label: c.railRestore, steps: stageSteps('restore') }]
+                : job.stages.map((x) => ({
+                    key: x.id,
+                    label: x.kind === 'program' ? c.railProgram
+                        : x.kind === 'probe' ? c.railProbe(x.processor ?? '')
+                            : c.railBootloader(x.processor ?? ''),
+                    // From the same function the walking order comes from. Two places deciding which
+                    // steps a stage has is how the rail and the BACK button come to disagree.
+                    steps: stageSteps(x.kind),
+                }))),
         ];
         const total = groups.reduce((n, g) => n + g.steps.length, 0);
 
@@ -510,12 +588,13 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         const key = isSetupStep(step) ? 'setup' : stage?.id;
         const at = Math.max(0, groups.findIndex((g) => g.key === key));
         const before = groups.slice(0, at).reduce((n, g) => n + g.steps.length, 0);
-        const index = allDone ? total : before + Math.max(0, groups[at]!.steps.indexOf(step));
+        const finished = allDone && !restoring;
+        const index = finished ? total : before + Math.max(0, groups[at]!.steps.indexOf(step));
 
         let n = 0;
         return {
-            label: allDone ? c.railProgram : groups[at]!.label,
-            position: Math.min(index + (allDone ? 0 : 1), total),
+            label: finished ? c.railProgram : groups[at]!.label,
+            position: Math.min(index + (finished ? 0 : 1), total),
             total,
             groups: groups.map((g) => ({
                 key: g.key,
@@ -527,7 +606,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             })),
             sequence: walkOrder(stage?.kind),
         };
-    }, [step, stage, job, allDone, c]);
+    }, [step, stage, job, allDone, c, restoring]);
 
     const goNext = useCallback(() => {
         const order = rail.sequence;
@@ -582,6 +661,50 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         const plan = buildPreservationPlan(backup);
         return plan.safe ? planBytes(plan.spans) : 0;
     }, [backup]);
+
+    // --- writing the calibration back: where it is offered -------------------------------------
+    /**
+     * Whether the restore is offered on this screen, and in what words.
+     *
+     * Where is `restoreOfferedOn`'s to say (restoreChoice.ts). What is added here is the backup
+     * itself: one whose own calibration is not a calibration is named and gets no button. That is
+     * a capture taken part-way through a conversion, and the run would refuse it before its first
+     * telegram - which is a poor place for the operator to learn they need the other file.
+     */
+    const restoreOffer = useMemo((): { from: RestoreOrigin; usable: boolean; text: string } | null => {
+        const from = restoreOfferedOn({
+            step,
+            connected,
+            hasBackup: backup !== null,
+            backupVerified: backup?.verified === true,
+            restoring: restoring !== null,
+            runFailed,
+            calibrationTouched,
+            allDone,
+            masterReplaced: conversion.done.includes('master'),
+            stoppedConversion: ecuMatch?.stopped !== undefined,
+        });
+        if (!from || !backup) return null;
+        const source = inspectRestoreSource(backup.image);
+        if (!source.ok) return { from, usable: false, text: c.restoreSourceUnusable(source.problem === 'checksum') };
+        return {
+            from, usable: true,
+            text: from === 'PLAN' ? c.restoreOfferPlan
+                : c.restoreOfferBackup(ecuMatch?.stopped === 'calibration-and-slave-bootloader'),
+        };
+    }, [backup, connected, restoring, runFailed, step, calibrationTouched, allDone, conversion, ecuMatch, c]);
+
+    /** What `recaptureOffered` reads: when a capture taken now would replace the wrong thing. */
+    const recapture = { restoring: restoring !== null, calibrationTouched, allDone };
+
+    /** The operator chooses the restore. Nothing is sent: this goes to its REVIEW. */
+    const beginRestore = useCallback((from: RestoreOrigin) => {
+        setRestoring(from);
+        setAcked(false);
+        setNotice(null);
+        log(`RESTORE chosen on ${from}: the calibration, to be written back from the backup`);
+        setStep('REVIEW');
+    }, [log]);
 
     // --- actions -----------------------------------------------------------------------------
 
@@ -873,13 +996,29 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             // means the flash has been rewritten since. Naming the sectors is what separates
             // "wrong file" from "right file, out of date", and only the operator can act on that.
             const where = describeImageOffsets(comparison.differingOffsets).join(', ');
+            // One kind of difference has a remedy that is not only "capture again": what a
+            // conversion that stopped leaves - the calibration gone, and after the slave's
+            // bootloader stage that bootloader replaced. A fresh capture of that DME is what going
+            // on with the conversion needs, but it holds a loader's leavings where the calibration
+            // was; the file in hand is the one that can put the calibration back.
+            const verdict = classifyStoppedConversion(loaded.image, live);
+            const stopped = verdict === 'calibration-only' || verdict === 'calibration-and-slave-bootloader'
+                ? verdict : undefined;
             setBackup({ ...loaded, verified: false, differingOffsets: comparison.differingOffsets, seconds, how: 'load' });
-            setEcuMatch({ same: false, reason: where });
+            setEcuMatch({ same: false, reason: where, ...(stopped ? { stopped } : {}) });
             // The count goes to the log; the notice leads with what to do, then names the sectors.
             // Concatenating both put ~245 characters into a two-line clamp, and the instruction -
             // the only part the operator can act on - was the half that clipped.
             log(c.backupFileDiffers(comparison.differingOffsets.length));
-            setNotice({ kind: 'error', text: c.backupFileStale(where) });
+            // "This file puts it back" only for a file that can: one captured part-way through a
+            // conversion also differs in the calibration alone, and the offer below names it as
+            // the wrong file to restore from. Its notice stays the one about capturing again.
+            if (stopped) log(`VERIFY this is the file's DME with a conversion stopped part-way (${stopped})`);
+            if (stopped && inspectRestoreSource(loaded.image).ok) {
+                setNotice({ kind: 'warn', text: c.backupFileStopped(stopped === 'calibration-and-slave-bootloader') });
+            } else {
+                setNotice({ kind: 'error', text: c.backupFileStale(where) });
+            }
         } catch (error) {
             setEcuMatch({ same: false, reason: message(error) });
             setNotice({ kind: 'error', text: message(error) });
@@ -900,9 +1039,12 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         const session = sessionRef.current;
         if (!session || !stage || !backup) return;
         if (runFailed) return;
+        // Where a restore goes back to. Read once: the run outlives the render it started in.
+        const restoreFrom = stage.kind === 'restore' ? restoring : null;
+        if (stage.kind === 'restore' && !restoreFrom) return;
         // A locked program stage must stop before FAST ENTRY can erase a service block.
         if (!practice && !HARDWARE_WRITE_ENABLED) {
-            setNotice({ kind: 'warn', text: c.lockedTitle });
+            setNotice({ kind: 'warn', text: stage.kind === 'restore' ? c.restoreLocked : c.lockedTitle });
             return;
         }
         setNotice(null);
@@ -915,6 +1057,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                 // ('erase-calibration', 'write-staged') and were being shown verbatim, so the
                 // Japanese UI narrated the most dangerous minutes of the job in English.
                 showProgress({ phase: c.phaseName(p.phase), done: p.written, total: p.total }),
+            onQuiet: (remainingMs: number) =>
+                setQuietSeconds(remainingMs > 0 ? Math.ceil(remainingMs / 1000) : null),
         };
 
         /**
@@ -927,7 +1071,47 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             setAwaitingPowerCycle(true);
         });
 
+        /**
+         * What a stage that passed has to say, kept until the re-read below is over.
+         *
+         * `identify` clears the notice as it starts, so a result set before it was on screen for
+         * no longer than the re-read took to begin - and the one sentence that says a probe left
+         * all its marks, or that SA0 now matches, was never read by anybody.
+         */
+        let passed: string | null = null;
+
         const execute = async (): Promise<void> => {
+            /**
+             * The calibration, written back from the backup.
+             *
+             * First, and returning: the program stage below is what is left when nothing else
+             * matched, and a restore that fell through to it would write a CSL program.
+             *
+             * `backup.image` is the source whether or not `backup.verified` is set. From BACKUP it
+             * is a file that differs from the DME by design, and what makes it safe to write is
+             * not this app's flag but what `runCalibrationRestore` checks on the DME before its
+             * erase - the same checks it runs when the flag is set.
+             */
+            if (stage.kind === 'restore') {
+                const outcome = await runCalibrationRestore(session, backup.image, {
+                    onPowerCycle,
+                    onEvent: log,
+                    onProgress: (p) => showProgress({ phase: c.phaseName(p.phase), done: p.done, total: p.total }),
+                });
+                // Read back right, and the DME itself says otherwise: not complete, and not
+                // something another erase is known to fix.
+                if (outcome.dataFaulted === true) throw new Error(c.restoreDataFault);
+                if (!outcome.completed) throw new Error(c.restoreCheckUnavailable);
+                setCalibrationTouched(false);
+                passed = [
+                    c.restoreDone(outcome.comparedBytes),
+                    outcome.otherAreasFaulted ? c.restoreDoneOtherFault : null,
+                    restoreFrom === 'BACKUP' ? c.restoreDoneFromFile : null,
+                ].filter((line) => line !== null).join(' ');
+                setNotice({ kind: 'ok', text: passed });
+                return;
+            }
+
             if (stage.kind === 'probe') {
                 const processor = stage.processor!;
                 const loader = assemble(probeSource);
@@ -942,15 +1126,26 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                 // The SA0 that is already there. For a probe this is also what must still be there
                 // afterwards - the same comparison the replacement makes, meaning the opposite.
                 const before = extractSa0(backup.image, processor);
+                // Said before the run, not after: a stage that fails has erased it as well.
+                setCalibrationTouched(true);
                 const outcome = await runBlReplace(session, plan, before, { ...hooks, onPowerCycle });
 
+                // The executor has already taken the magic out. What is left to say is that this
+                // was not a pass, and what the ECU now holds.
+                if (outcome.disarmedByHost) throw new Error(c.stageLoaderDisarmed(processor));
                 if (!outcome.magicCleared) throw new Error(c.stageProbeMagicLeft);
                 if (!outcome.matchesIntended) {
                     // The COUNT, not the length of the eight-entry sample beside it.
                     throw new Error(c.stageProbeTouchedSa0(outcome.differingCount));
                 }
-                setProbeDone(true);
-                setNotice({ kind: 'ok', text: c.stageProbeDone(processor) });
+                // Disarmed and untouched is not enough. A processor that was reset while it sat
+                // in the probe would be reset the same way half-way through a rewrite.
+                if (outcome.rehearsalComplete !== true) {
+                    throw new Error(c.stageProbeRehearsalShort(processor, outcome.rehearsalPasses ?? 0, PROBE_PASSES));
+                }
+                setProbed((was) => ({ ...was, [processor]: true }));
+                passed = c.stageProbeDone(processor, PROBE_PASSES);
+                setNotice({ kind: 'ok', text: passed });
                 setAcked(false);
                 setStep('PLAN');
                 return;
@@ -978,7 +1173,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                 assertBlReplaceable(plan);
                 log(`PLAN ${plan.steps.length} steps, point of no return at ${plan.pointOfNoReturn}`);
 
+                setCalibrationTouched(true);
                 const outcome = await runBlReplace(session, plan, patched.sa0, { ...hooks, onPowerCycle });
+                if (outcome.disarmedByHost) throw new Error(c.stageLoaderDisarmed(processor));
                 if (!outcome.magicCleared) throw new Error(c.stageProbeMagicLeft);
                 if (!outcome.matchesIntended || !outcome.crcValid) {
                     // `differingOffsets` is capped at eight examples. Reporting its length said
@@ -987,10 +1184,15 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                     // carry on to the processor that speaks DS2.
                     throw new Error(c.stageBlFailed(outcome.differingCount));
                 }
-                setNotice({ kind: 'ok', text: c.stageBlDone(processor) });
+                passed = c.stageBlDone(processor);
+                setNotice({ kind: 'ok', text: passed });
                 return;
             }
 
+            // What is left is the program stage, and the compiler is asked to agree: a kind added
+            // to the union without a branch above fails here instead of being written as a program.
+            const remaining: 'program' = stage.kind;
+            void remaining;
             if (!programSource) throw new Error(c.programNeedsSource);
 
             /**
@@ -1049,28 +1251,74 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         } catch (error) {
             if (error instanceof WriteLockedError) {
                 // The build doing what it says, not a failure: nothing to record.
-                setNotice({ kind: 'warn', text: c.lockedTitle });
+                setNotice({ kind: 'warn', text: restoreFrom ? c.restoreLocked : c.lockedTitle });
                 log(`REFUSED: ${error.message}`);
+            } else if (error instanceof CalibrationRestoreError && restoreFrom) {
+                /**
+                 * A restore that stopped itself, and said how far it had got.
+                 *
+                 * Not `runFailed`. That flag exists because a conversion stage's workspace is
+                 * derived before it runs and is stale after a failure; the restore derives
+                 * nothing beforehand - every run starts by reading the DME - so the remedy for a
+                 * stop after the erase is the same button again, and sending the operator through
+                 * a reconnect would only put a thirteen-minute read in front of it.
+                 */
+                log(`RESTORE STOPPED (${error.code}): ${error.message}`);
+                // What follows from each stop is `afterRestoreStop`'s to say (restoreChoice.ts).
+                const next = afterRestoreStop(error.code, error.reached);
+                if (next.needsReconnect) setRunFailed(true);
+                if (next.calibrationIsBackup) setCalibrationTouched(false);
+                if (next.leave) leaveRestore(restoreFrom);
+                setNotice({ kind: next.tone, text: c.restoreStopped(error.code, error.reached) });
+                report('RUN RESTORE', error);
             } else {
                 // An ambiguous write or a failed post-cycle check must not offer another
                 // erase with the same stale workspace. Reconnect and inspect first.
                 setRunFailed(true);
-                setNotice({ kind: 'error', text: message(error) });
+                // Except that when the DME could not be read at all, "reconnect" is not the first
+                // thing to say. In the operator's language, not the executor's.
+                const unknown = error instanceof LoaderOutcomeUnknownError;
+                setOutcomeUnknown(unknown);
+                // Nor is the erase's own error the thing to lead with when the magic could not
+                // be taken out: the state of the ECU is.
+                const stillArmed = error instanceof LoaderStillArmedError
+                    ? c.stageStillArmed(error.processor) : null;
+                setNotice({ kind: 'error', text: unknown ? c.stageOutcomeUnknown : stillArmed ?? message(error) });
                 report(`RUN ${stage.kind.toUpperCase()}`, error);
             }
             return;
         } finally {
             setBusy(null);
             setAwaitingPowerCycle(false);
+            setQuietSeconds(null);
             powerCycleRef.current = null;
+        }
+
+        // A restore changes nothing the plan is derived from - the bootloaders are as they were -
+        // so there is nothing to re-read. It goes back to the step it was chosen on.
+        if (restoreFrom) {
+            if (restoreFrom === 'BACKUP') {
+                // The loaded file has done what it was loaded for, and it no longer matches this
+                // DME byte for byte (the counter moved). Left in place it would sit under a VERIFY
+                // that can only fail; what a conversion needs next is a fresh capture.
+                setBackup(null);
+                setEcuMatch(null);
+                setBackupMode('two-pass');
+            }
+            leaveRestore(restoreFrom);
+            return;
         }
 
         // Back to the plan for whatever is left. Re-reading the bootloaders is what moves the job
         // on: the next stage is derived from the ECU, so it cannot disagree with the ECU.
         setAcked(false);
         await identify();
+        // Unless the re-read itself has something to report, which outranks it.
+        const result = passed as string | null;
+        if (result !== null) setNotice((now) => now ?? { kind: 'ok', text: result });
         setStep('PLAN');
-    }, [stage, backup, programSource, practice, speed, c, log, showProgress, identify, cslSa0, report, runFailed]);
+    }, [stage, backup, programSource, practice, speed, c, log, showProgress, identify, cslSa0, report, runFailed,
+        restoring, leaveRestore]);
 
     /**
      * Send this session to the project's D1, for judging afterwards.
@@ -1334,8 +1582,12 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         sa0Asked.current = false;
         setPatch({});
         setProgramDone(false);
-        setProbeDone(false);
+        setProbed({ slave: false, master: false });
+        setRestoring(null);
+        setCalibrationTouched(false);
         setRunFailed(false);
+        setOutcomeUnknown(false);
+        setQuietSeconds(null);
         practiceDmeRef.current = null;
         setStep('LINK');
         setNotice(null);
@@ -1528,6 +1780,11 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             case 'SPEED':
                 return { label: 'NEXT', Icon: ArrowRight, onClick: goNext, disabled: speed === null };
             case 'REVIEW':
+                // RESTORE, not FLASH: the label is what pressing it leads to, and this does not
+                // put anything new on the DME. Still the danger face - it starts with an erase.
+                if (stage?.kind === 'restore') {
+                    return { label: 'RESTORE', Icon: RotateCcw, onClick: goNext, disabled: !acked || runFailed, danger: true };
+                }
                 return { label: 'FLASH', Icon: Flame, onClick: goNext, disabled: !acked || runFailed, danger: true };
             case 'RUN':
                 // The one face that is not an action: the run is stopped, waiting for a person to
@@ -1535,6 +1792,10 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                 // and pressing this is how the operator gets out of it.
                 if (awaitingPowerCycle) {
                     return { label: 'POWER CYCLED', Icon: Check, onClick: confirmPowerCycle };
+                }
+                // Before the job's own "nothing left": a restore is not one of the job's stages.
+                if (stage?.kind === 'restore') {
+                    return { label: 'RESTORE', Icon: RotateCcw, onClick: () => void runStage(), disabled: runFailed, danger: true };
                 }
                 if (!job.next) return { label: 'DONE', Icon: Check, onClick: () => {}, disabled: true };
                 return { label: 'FLASH', Icon: Flame, onClick: () => void runStage(), disabled: runFailed, danger: true };
@@ -1554,7 +1815,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const hubReason: string | null = useMemo(() => {
         if (busy) return null;
-        if (runFailed && (step === 'RUN' || step === 'REVIEW')) return c.runNeedsReconnect;
+        if (runFailed && (step === 'RUN' || step === 'REVIEW')) {
+            return outcomeUnknown ? c.runLeaveIgnitionOn : c.runNeedsReconnect;
+        }
         if (step === 'LINK' && blocked === 'not-android') return c.hubNeedsAndroid;
         if (step === 'LINK' && blocked === 'no-webusb') return c.hubNeedsUsb;
         if (step === 'PLAN' && job.blocked) return c.targetUnknownBl;
@@ -1563,17 +1826,24 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         if (step === 'PLAN' && stage?.kind === 'program' && spDaten && !variant) return c.programPickPrompt;
         if (step === 'PATCH' && program !== null && 'error' in program) return c.patchFailed(program.error);
         if (step === 'PATCH' && patchChoice === null) return c.patchPickBoth;
-        if (step === 'RUN' && awaitingPowerCycle) return stage?.kind === 'program'
-            ? c.programPowerCyclePending : c.powerCycleNoCancel;
+        if (step === 'RUN' && awaitingPowerCycle) {
+            if (stage?.kind === 'restore') return c.restorePowerCyclePending;
+            // "The DME is armed" only where a loader was armed - see `stageArmsLoader`.
+            return stageArmsLoader(stage?.kind) ? c.powerCycleNoCancel : c.programPowerCyclePending;
+        }
         if (step === 'SPEED' && speed === null) return c.hubPickOne;
         if (step === 'REVIEW' && !acked) return c.hubScrollToAck;
         // A loaded capture that has not been checked, or has been checked and is not from this ECU,
         // stops here. Rendered rather than left to a tooltip: there is no hover on a phone.
         if (step === 'BACKUP' && backup && !backup.verified && ecuMatch === null) return c.hubCheckingEcu;
+        // Not "this backup is not from this ECU": it is, and it is the file to keep. The two ways
+        // on are named, because the screen offers both - the restore below, and a fresh capture
+        // for somebody who is going on with the conversion (which cannot be restored from).
+        if (step === 'BACKUP' && ecuMatch?.stopped !== undefined) return c.hubStoppedConversion;
         if (step === 'BACKUP' && ecuMatch?.same === false) return c.hubWrongEcu;
         return null;
     }, [busy, step, blocked, stage, job, allDone, spDaten, variant, patchChoice, program,
-        speed, acked, backup, ecuMatch, awaitingPowerCycle, c, runFailed]);
+        speed, acked, backup, ecuMatch, awaitingPowerCycle, c, runFailed, outcomeUnknown]);
 
     const linkState: LinkState =
         (busy && !awaitingPowerCycle) ? 'busy' : notice?.kind === 'error' ? 'error'
@@ -1611,6 +1881,16 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         // null and REVIEW render nothing - the same failure the program stage had, arriving from
         // the other direction once SPEED stopped being a step every stage walks through.
         if (!stage) return null;
+
+        if (stage.kind === 'restore') {
+            if (!backup) return null;
+            return {
+                kind: 'restore',
+                writeBytes: 2 * STAGED_SECTOR_LENGTH,
+                programPlaces: 2 * programSampleOffsets().length,
+                replaced: conversion.done,
+            };
+        }
 
         if (stage.kind === 'program') {
             if (!spDaten?.program || !variant || !patchChoice || !speed) return null;
@@ -1677,7 +1957,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
 
         return { kind: 'bootloader', processor, patched, loaderBytes, ...identity };
     }, [stage, backup, speed, ident, spDaten, variant, patchChoice, program,
-        programChoice, patchedProgram, cslSa0, practice]);
+        programChoice, patchedProgram, cslSa0, practice, conversion]);
 
     /**
      * What the choice is worth, over the read it actually applies to.
@@ -1898,6 +2178,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                         stage={stage}
                         running={busy !== null}
                         awaitingPowerCycle={awaitingPowerCycle}
+                        quietSeconds={quietSeconds}
                         practice={practice}
                     />
                 )}
@@ -1919,10 +2200,20 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                     At 320x568 the old four-button row put Save log 22.5px below the screen. */}
                 {!busy && (
                     <div data-support-actions className="flex flex-col items-start px-4">
-                        {backup && !backup.verified && (
+                        {/* With its reason, on the screen it applies to. A way out of a conversion
+                            that is only a button would be a button nobody knows the cost of. */}
+                        {restoreOffer && (
+                            <div data-restore-offer className="pt-3">
+                                <p className="text-[10px] leading-[1.6] text-slate-400">{restoreOffer.text}</p>
+                                {restoreOffer.usable && (
+                                    <SubAction label={c.restoreOffer} onClick={() => beginRestore(restoreOffer.from)} />
+                                )}
+                            </div>
+                        )}
+                        {backup && !backup.verified && recaptureOffered('retry', recapture) && (
                             <SubAction label={c.retry} onClick={() => { setBackup(null); void runBackup(); }} />
                         )}
-                        {backup?.verified && !fastLocked && (
+                        {backup?.verified && !fastLocked && recaptureOffered('fast-entry', recapture) && (
                             <SubAction label={c.backupBoost} onClick={() => {
                                 if (window.confirm(c.backupBoostConfirm)) void runBackup(true);
                             }} />

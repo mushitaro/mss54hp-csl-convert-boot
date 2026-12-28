@@ -46,6 +46,9 @@ function targetImage(): Uint8Array {
     }
     // The 192 KiB the program erase clears and no SP-DATEN file carries.
     for (const base of [0, 0x80000]) image.fill(0xff, base + 0x50000, base + 0x80000);
+    // What the master's Finish looks for before it closes a calibration session, and every real
+    // calibration carries: the pointer at 0x3FB0 and the reference it leads to.
+    image.set(practiceEcuImage().subarray(0xbfb0, 0xbfe8), 0xbfb0);
     return image;
 }
 
@@ -185,6 +188,8 @@ describe('writing the CSL program and calibration', () => {
             }
         }
         for (const base of [0, 0x80000]) image.fill(0xff, base + 0x50000, base + 0x80000);
+        // The data reference the master's Finish asks a calibration for.
+        image.set(practiceEcuImage().subarray(0xbfb0, 0xbfe8), 0xbfb0);
 
         const outcome = await withSimulatedEcu(async () => {
             const plan = planFlash({ image, windowKinds: ['program', 'calibration'] });

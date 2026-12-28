@@ -40,7 +40,7 @@ import {
     type Span, type VerifiedBackup,
 } from './fastEntry';
 import { assertWriteUnlocked, FAST_ENTRY_WRITE_ENABLED } from './writeLock';
-import { requireProgrammingCounter } from './programmingState';
+import { requireProgrammingCounter, inspectProgrammingCounter, FAST_ENTRY_COUNTER_MINIMUM } from './programmingState';
 
 export class SessionError extends Error {
     constructor(message: string) {
@@ -232,6 +232,23 @@ export class Ds2Session {
         await this.login();
     }
 
+    /**
+     * Send nothing for `ms`, reporting the time left once a second.
+     *
+     * For the seconds after an armed DME is powered up. A processor running a staged loader is
+     * erasing or programming its own bootloader and is not listening; the other one is, and a
+     * telegram addressed to the busy one makes it wait on a peer that will not answer. Nothing in
+     * the firmware says that is harmful, and nothing on a bench has shown it is not - so the host
+     * stays off the line until the loader has had several times as long as it needs.
+     */
+    async stayQuiet(ms: number, onTick?: (remainingMs: number) => void): Promise<void> {
+        for (let left = ms; left > 0; left -= 1000) {
+            onTick?.(left);
+            await this.link.pause(Math.min(1000, left));
+        }
+        onTick?.(0);
+    }
+
     /** Power loss resets both the DME's baud rate and seed/key access. Old session state is stale. */
     async resumeAfterPowerCycle(): Promise<string> {
         await this.transport.setBaudRate?.(9600);
@@ -366,7 +383,8 @@ export class Ds2Session {
      *
      * ## The order is the safety property
      *
-     *   1. **Reversible.** Check the plan, prove the backup is current, read the spans live.
+     *   1. **Reversible.** Check the plan, prove the backup is current, read the spans live, and
+     *      check the programming counter has room for this and for the stage after it.
      *      Nothing on the ECU has changed and any failure here is just "read at 9600 instead".
      *   2. **Destructive.** Prep marker, recycle-only, erase both, restore, verify. `eraseStarted`
      *      marks the door: past it a failure is not a shrug, it is an operator who has to be told
@@ -416,6 +434,38 @@ export class Ds2Session {
                     return false;
                 }
                 prepMarkers.set(processor, marker);
+                // A counter that cannot be read as a plain history gives no way to know the mode
+                // or the room, so it is treated as leaving neither.
+                let counter: ReturnType<typeof inspectProgrammingCounter>;
+                try {
+                    counter = inspectProgrammingCounter(first.slice(ServiceBlock.counterOffset,
+                        ServiceBlock.counterOffset + 128));
+                } catch (error) {
+                    say(`FAST ENTRY skipped: ${processor} ${describe(error)}`);
+                    return false;
+                }
+                // Never part-way through a conversion. FAST ENTRY ends in Finish, and the resident
+                // master answers a Finish by what its calibration holds: with a staged loader's
+                // leavings there it refuses (verify 15) and stays where it was, and from program
+                // mode it also spends two counter words on the way to calibration mode. Either
+                // way the Finish fails after the Free Identifiers sector has been erased and put
+                // back, and the second leaves a counter the recovery cannot match. The mode is
+                // read off the DME, not passed in: a caller cannot forget to say a conversion is
+                // under way. See docs/fast-entry.md.
+                if (counter.mode !== 'normal') {
+                    say(`FAST ENTRY skipped: the ${processor} is in ${counter.mode} mode, part-way through a`
+                        + ' conversion, where the Finish that ends FAST ENTRY is refused or costs the mode'
+                        + ' the next stage needs');
+                    return false;
+                }
+                // Room for what FAST ENTRY costs AND for the stage after it - see
+                // `FAST_ENTRY_COUNTER_MINIMUM`.
+                const remaining = counter.remaining;
+                if (remaining < FAST_ENTRY_COUNTER_MINIMUM) {
+                    say(`FAST ENTRY skipped: the ${processor} programming counter has ${remaining} word(s) left, `
+                        + `and fewer than ${FAST_ENTRY_COUNTER_MINIMUM} would leave too few for the stage after it`);
+                    return false;
+                }
                 for (const span of plan.spans.filter(s => s.processor === processor)) {
                     const offset = span.start - FREE_IDENTIFIERS.start;
                     live.push({ span, data: first.slice(offset, offset + span.length) });

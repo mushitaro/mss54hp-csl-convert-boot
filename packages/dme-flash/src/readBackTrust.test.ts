@@ -33,6 +33,8 @@ function targetImage(): Uint8Array {
         }
     }
     for (const base of [0, 0x80000]) image.fill(0xff, base + 0x50000, base + 0x80000);
+    // What the master's Finish looks for before it closes a calibration session.
+    image.set(practiceEcuImage().subarray(0xbfb0, 0xbfe8), 0xbfb0);
     return image;
 }
 

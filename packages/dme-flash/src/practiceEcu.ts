@@ -26,8 +26,11 @@ import { SA0_LENGTH, SA0_IMAGE_OFFSET, correctBootloaderCrc } from './bootloader
 import { FREE_IDENTIFIERS, ServiceBlock } from './fastEntry';
 import {
     MAGIC_OFFSET, BOOTLOADER_IMAGE_OFFSET, STAGED_MAGIC, carriesNoBootloaderImage, stagedImageCrcValid,
-    STAGED_SECTOR_LENGTH,
+    STAGED_SECTOR_LENGTH, PROBE_PROGRESS_OFFSET, PROBE_PASSES, FORBIDDEN_FIRST_BYTE,
 } from './blLoader';
+import {
+    CALIBRATION_PAIR_LENGTH, CALIBRATION_HALF_LENGTH, CHECKSUM_OFFSET_IN_HALF, HALF_BASE, correctChecksums,
+} from './calibrationImage';
 import type { ByteTransport } from './transport';
 import { inspectProgrammingCounter } from './programmingState';
 
@@ -104,9 +107,32 @@ export function practiceServiceBlock(seed: number): Uint8Array {
  *
  * Calibration and program carry a deterministic pattern rather than 0xFF, so the two-pass
  * comparison has something to compare - a dropped chunk in a blank region would match by accident.
+ *
+ * Each calibration is a calibration in the two ways anything can tell: it begins with the byte the
+ * firmware recognises one by (the byte a staged loader is forbidden to begin with), and it carries
+ * BMW's checksum over its own content. Every dump this project holds has both. Without them the
+ * practice ECU was the one DME on which "is this still a calibration, or what a stopped conversion
+ * left behind" had no answer, and the restore stage could not be rehearsed on it at all.
  */
+/**
+ * Where the master keeps the pointer to its calibration's reference, and what it points at.
+ *
+ * Measured on the stock M3 and the CSL 0401 dumps (2026-12-28): calibration offset 0x3FB0 holds
+ * `00 08 BF B8`, the master's own address for calibration offset 0x3FB8, where three 16-byte copies
+ * of the reference follow. The resident Finish reads the pointer through 0x8BFB0.
+ */
+const DATA_REFERENCE_POINTER = 0x3fb0;
+const DATA_REFERENCE_ADDRESS = 0x08bfb8;
+const DATA_REFERENCE_COPY = 0x10;
+const DATA_REFERENCE_LENGTH = 3 * DATA_REFERENCE_COPY;
+
+function longBytes(value: number): number[] {
+    return [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
+}
+
 export function practiceEcuImage(): Uint8Array {
     const image = new Uint8Array(FULL_IMAGE_LENGTH).fill(0xff);
+    const pair = new Uint8Array(CALIBRATION_PAIR_LENGTH);
     for (const processor of ['master', 'slave'] as const) {
         const base = SA0_IMAGE_OFFSET[processor];
         image.set(practiceSa0(processor), base);
@@ -114,6 +140,23 @@ export function practiceEcuImage(): Uint8Array {
         for (let offset = 0x8000; offset < 0x80000; offset++) {
             image[base + offset] = ((offset >>> 3) ^ (offset * 31) ^ base) & 0xff;
         }
+        const calibration = image.subarray(base + 0x8000, base + 0x8000 + CALIBRATION_HALF_LENGTH);
+        calibration[0] = FORBIDDEN_FIRST_BYTE[processor];
+        if (processor === 'master') {
+            // What the master's Finish looks for before it will close a calibration session.
+            calibration.set(longBytes(DATA_REFERENCE_ADDRESS), DATA_REFERENCE_POINTER);
+            for (let i = 0; i < DATA_REFERENCE_LENGTH; i++) {
+                calibration[(DATA_REFERENCE_ADDRESS & 0x7fff) + i] = 0x30 + (i % DATA_REFERENCE_COPY);
+            }
+        }
+        // The two bytes BMW leaves erased after the checksum slot.
+        calibration.fill(0xff, CHECKSUM_OFFSET_IN_HALF + 2, CHECKSUM_OFFSET_IN_HALF + 4);
+        pair.set(calibration, HALF_BASE[processor]);
+    }
+    correctChecksums(pair);
+    for (const processor of ['master', 'slave'] as const) {
+        const from = HALF_BASE[processor];
+        image.set(pair.subarray(from, from + CALIBRATION_HALF_LENGTH), SA0_IMAGE_OFFSET[processor] + 0x8000);
     }
     return image;
 }
@@ -188,6 +231,25 @@ export class PracticeDme {
     private readonly mock: MockDme;
     private programmingKind: 'program' | 'calibration' | null = null;
     private calibrationContainsLoader = false;
+    /**
+     * Whether the master's calibration carries a data reference, as the resident Finish asks.
+     *
+     * The routine at 0x2CDC of the stock bootloader: the long at 0x8BFB0 must be an address below
+     * 0x1000000, and none of the 0x30 bytes it points at may be 0xFF. An erased calibration fails
+     * it, and so does a sector a loader was staged in, whether or not the loader has run. The two
+     * checks that follow it on the real DME (the three copies agree, 0x2B9E; they agree with the
+     * program's reference, 0x2C2C) are not modelled: this simulator is easier on a calibration
+     * that belongs to another program than the DME is.
+     */
+    private masterCalibrationHasReference(): boolean {
+        const at = 0x8000 + DATA_REFERENCE_POINTER;
+        const pointer = ((this.image[at]! << 24) | (this.image[at + 1]! << 16)
+            | (this.image[at + 2]! << 8) | this.image[at + 3]!) >>> 0;
+        // The master sees its own flash again from 0x80000, which is where the pointer leads.
+        if (pointer < 0x80000 || pointer + DATA_REFERENCE_LENGTH > 0x100000) return false;
+        const from = pointer - 0x80000;
+        return !this.image.subarray(from, from + DATA_REFERENCE_LENGTH).some((byte) => byte === 0xff);
+    }
     private recordMode(kind: 'program' | 'calibration' | null, bases: number[] = [0, 0x80000]): void {
         const marker = kind === 'program' ? 0xff00 : kind === 'calibration' ? 0x00ff : 0;
         for (const base of bases) {
@@ -201,6 +263,22 @@ export class PracticeDme {
         }
         this.programmingKind = kind;
     }
+    /**
+     * A loader that does not do what it should, for showing what the host does about it.
+     *
+     * `cannot-write`: its flash writes go nowhere, so it clears nothing and hands over to the
+     * bootloader. `reset-in-loader`: something resets the processor after that many rehearsal
+     * passes. `still-running`: it has not finished, and the DME answers nothing until the fault
+     * is taken away. Null - every practice run - is a loader that works. None is a model of why
+     * such a thing would happen; `emulator/probeLoader.test.ts` runs the real loaders into them.
+     */
+    loaderFault: { kind: 'cannot-write' } | { kind: 'reset-in-loader'; afterPasses: number }
+        | { kind: 'still-running' } | null = null;
+
+    /** True while a loader is taken to be running: nothing on the K-line is answered. */
+    get silent(): boolean { return this.inLoader && this.loaderFault?.kind === 'still-running'; }
+    private inLoader = false;
+
     /** DS2 window base -> the flash array and offset it addresses. */
     constructor(private readonly image: Uint8Array) {
         this.mock = new MockDme({
@@ -246,6 +324,14 @@ export class PracticeDme {
             if (segment === Segment.Finish && this.programmingKind === 'program' && this.calibrationContainsLoader) {
                 this.recordMode(null);
                 this.recordMode('calibration', [0]);
+                return new Uint8Array([Ds2Status.Ack, Segment.Finish, 0, 0, 0, 0, 15]);
+            }
+            if (segment === Segment.Finish && this.programmingKind === 'calibration'
+                && !this.masterCalibrationHasReference()) {
+                // The real master answers 15 and stays in calibration mode, with no counter word
+                // spent, until its calibration is one (run on the stock bootloader, 2026-12-28:
+                // `emulator/calibrationRestore.test.ts`). Answering a bare ACK here made a Finish
+                // look like a way out of a half-written calibration, which it is not.
                 return new Uint8Array([Ds2Status.Ack, Segment.Finish, 0, 0, 0, 0, 15]);
             }
             if (segment === Segment.Finish) this.recordMode(null);
@@ -326,6 +412,7 @@ export class PracticeDme {
      * Returns which processors ran their loader, so a caller can report it.
      */
     powerCycle(): Processor[] {
+        const fault = this.loaderFault;
         // Reset does not finish a programming session. The real firmware restores
         // it from the persistent AIF marker (2E0C); staged loaders do not clear it.
         this.mock.unlocked = false;
@@ -339,11 +426,24 @@ export class PracticeDme {
             if (magic !== STAGED_MAGIC) continue;
             this.calibrationContainsLoader = true;
 
+            // A loader whose writes do not reach the flash clears nothing. It hands over to the
+            // resident bootloader, which answers DS2 as usual - with the magic still there.
+            if (fault?.kind === 'cannot-write') { ran.push(processor); continue; }
+            // Still in there. Nothing has been cleared or written that a host could go by.
+            if (fault?.kind === 'still-running') { this.inLoader = true; ran.push(processor); continue; }
+
             // Disarm first. A CRC refusal before the SA0 erase retains the original bootloader.
             this.image.fill(0x00, magicAt, magicAt + 4);
 
             const probe = carriesNoBootloaderImage(
                 this.image.subarray(sector, sector + STAGED_SECTOR_LENGTH));
+            if (probe) {
+                // The rehearsal: one word programmed to zero after each pass. A processor that is
+                // reset while it is in the loader stops marking where it was stopped.
+                const passes = fault?.kind === 'reset-in-loader' ? fault.afterPasses : PROBE_PASSES;
+                const marks = sector + PROBE_PROGRESS_OFFSET;
+                this.image.fill(0x00, marks, marks + 2 * Math.min(passes, PROBE_PASSES));
+            }
             if (!probe) {
                 if (!stagedImageCrcValid(this.image.subarray(sector, sector + STAGED_SECTOR_LENGTH))) continue;
                 if (processor === 'master') {
@@ -417,6 +517,7 @@ export function practiceProgrammingTransport(
             buffer.push(...bytes); // the K-line echo
             const parsed = parseDs2Frame(bytes);
             if (!parsed.ok || !parsed.data) return;
+            if (dme.silent) return;
             buffer.push(...buildDs2Frame(DME_DS2_ADDRESS, dme.respond(parsed.data)));
         },
         read: async (count) => {

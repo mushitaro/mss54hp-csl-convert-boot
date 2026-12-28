@@ -4,8 +4,8 @@ import { firmwareRig } from './firmwareHarness';
 import { buildWriteTelegram } from '../telegrams';
 import { withSimulatedEcu } from '../writeLock';
 import { assemble } from './asm68k';
-import { buildStagedSector } from '../blLoader';
-import { inspectProgrammingCounter } from '../programmingState';
+import { buildStagedSector, buildProbeSector, MAGIC_OFFSET } from '../blLoader';
+import { inspectProgrammingCounter, requireProgrammingCounter } from '../programmingState';
 
 const path = process.env.CSL_0401_BIN
     ?? String.raw`C:\Users\kazuh\CSL_0401_Binary_Disassembly_Notes\Full 211323000401PD31_TERRA.bin`;
@@ -175,4 +175,100 @@ describe('resident firmware with real helper execution and NOR writes', () => {
         expect(rig.machine.violations).toEqual([]);
         expect(rig.machine.flash.violations).toEqual([]);
     });
+
+    /**
+     * The whole of the escape, on BMW's code at both ends.
+     *
+     * A loader that cannot write to the flash is the failure the loaders this replaced all had,
+     * and from inside it looks like a flash that never changes: the magic stays. Such a loader
+     * must not reset - a reset is how it got there. It hands over to the resident reset handler
+     * just past the magic test, and what this proves is that the handover is worth something:
+     * the bootloader it lands in can still do the one thing that takes the magic out, with the
+     * erase routine BMW wrote and the chip selects BMW's dispatcher sets for it.
+     *
+     * Staged by the resident's own WRITE handler, started from the reset vector, erased by the
+     * resident's own erase handler, and reset again. Nothing here stands in for the ECU's code
+     * except the missing instruction that makes the loader fail.
+     */
+    maybe.each([
+        ['master', 'probe'], ['slave', 'probe'], ['master', 'replace'], ['slave', 'replace'],
+    ] as const)('%s %s: a loader that cannot write hands over, and the resident erase then disarms the ECU', async (processor, purpose) => {
+        const stock = new Uint8Array(readFileSync(process.env.HW2001_BIN
+            ?? String.raw`C:\Users\kazuh\MSS54-DS2-Tool-Public-1.2.1\hw2001-analysis\hw2001_full.bin`));
+        const target = new Uint8Array(readFileSync(process.env.CP_V1_BIN ?? 'data/211325000401PD31_Community_Patch_v1.bin'));
+        const base = processor === 'master' ? 0 : 0x80000;
+        const calibrationAddress = processor === 'master' ? 0x200000 : 0xa00000;
+        const magic = () => (rig.machine.flash.array[0x8000 + MAGIC_OFFSET]! << 24 | rig.machine.flash.array[0x8001 + MAGIC_OFFSET]! << 16
+            | rig.machine.flash.array[0x8002 + MAGIC_OFFSET]! << 8 | rig.machine.flash.array[0x8003 + MAGIC_OFFSET]!) >>> 0;
+        const powerUp = (flash: Uint8Array) => {
+            const next = firmwareRig(flash.slice());
+            next.machine.applyResetInstruction();
+            next.cpu.a[7] = next.machine.readWord(0) * 65536 + next.machine.readWord(2);
+            next.cpu.pc = next.machine.readWord(4) * 65536 + next.machine.readWord(6);
+            next.cpu.vbr = 0; next.cpu.sr = 0x2700;
+            return next;
+        };
+
+        let rig = firmwareRig(stock.slice(base, base + 0x80000));
+        await withSimulatedEcu(async () => {
+            const loader = assemble(readFileSync(`tools/loader/${purpose}.s`, 'utf8')).bytes.slice();
+            // CS0 is never given a write strobe: `move.w #$70f0,CSOR0` removed. Every write this
+            // loader makes goes nowhere, which is exactly what the reset-default chip selects did.
+            const csor0 = [0x33, 0xfc, 0x70, 0xf0, 0x00, 0xff, 0xfa, 0x4e];
+            const at = loader.findIndex((_, i) => i % 2 === 0 && csor0.every((b, j) => loader[i + j] === b));
+            expect(at).toBeGreaterThan(0);
+            for (let j = 0; j < csor0.length; j += 2) { loader[at + j] = 0x4e; loader[at + j + 1] = 0x71; }
+
+            const staged = purpose === 'probe'
+                ? buildProbeSector(processor, loader)
+                : buildStagedSector(processor, loader, target.slice(base, base + 0x4000));
+            rig.control(6, 0xa02000);
+            for (let offset = 0; offset < staged.bytes.length; offset += 122) {
+                const chunk = staged.bytes.slice(offset, offset + 122);
+                if (chunk.every((b) => b === 0xff)) continue;
+                expect(rig.telegram(buildWriteTelegram(calibrationAddress + offset, chunk))[6], `WRITE ${offset}`).toBe(1);
+            }
+            expect(magic()).toBe(0x5aa556c9);
+            const armedFlash = rig.machine.flash.array.slice();
+
+            // Ignition on. The reset handler finds the magic and runs the loader; the loader finds
+            // it cannot clear it and hands over; the bootloader comes up as it does on any morning.
+            rig = powerUp(armedFlash);
+            let entered = false;
+            rig.run(() => { entered ||= rig.cpu.pc === 0x8000; return entered && rig.cpu.pc === 0x320; }, 6_000_000);
+            expect(entered).toBe(true);
+            expect(rig.machine.watchdogFired).toBe(false);
+            // Still armed, nothing written anywhere, and the bootloader that was there is there.
+            expect(magic()).toBe(0x5aa556c9);
+            expect(Buffer.compare(Buffer.from(rig.machine.flash.array), Buffer.from(armedFlash))).toBe(0);
+            expect(rig.machine.readByte(0xffe50c)).toBe(1);
+
+            // What the host does next: check the counter allows a calibration erase, and erase.
+            // On the machine state the real reset code and the real handover left - not a preset.
+            expect(() => requireProgrammingCounter(
+                rig.machine.flash.array.slice(0x4800, 0x4880), 'calibration', processor === 'master')).not.toThrow();
+            const counterBefore = inspectProgrammingCounter(rig.machine.flash.array.slice(0x4800, 0x4880));
+            const reply = rig.control(6, 0xa02000);
+            expect(reply[0]).toBe(0xa0);
+            if (processor === 'master') expect(reply[6]).toBe(1);
+            expect(rig.machine.flash.array.subarray(0x8000, 0x10000).every((b) => b === 0xff)).toBe(true);
+            expect(magic()).toBe(0xffffffff);
+            // The erase took the staged sector and nothing else: SA0, the service block apart
+            // from the counter, the tail guard and the program are what they were.
+            for (const [start, end] of [[0, 0x4000], [0x4000, 0x4800], [0x4880, 0x8000], [0x10000, 0x80000]] as const) {
+                expect(Buffer.compare(Buffer.from(rig.machine.flash.array.subarray(start, end)),
+                    Buffer.from(stock.subarray(base + start, base + end))), `0x${start.toString(16)}`).toBe(0);
+            }
+            // A second calibration erase in the same session costs no further counter slot.
+            expect(inspectProgrammingCounter(rig.machine.flash.array.slice(0x4800, 0x4880))).toEqual(counterBefore);
+            expect(rig.machine.flash.violations).toEqual([]);
+
+            // And the next power-up never goes near 0x8000.
+            rig = powerUp(rig.machine.flash.array);
+            let reached = false;
+            rig.run(() => { reached ||= rig.cpu.pc === 0x8000; return rig.cpu.pc === 0x320; }, 2_000_000);
+            expect(reached).toBe(false);
+            expect(rig.cpu.resetExecuted).toBe(0);
+        });
+    }, 60000);
 });

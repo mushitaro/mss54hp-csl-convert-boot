@@ -23,19 +23,21 @@
  * before the K-line comes up. Command 0x34 does not jump - its handler validates and returns.
  *
  * So the moment `5A A5 56 C9` is programmed at 0xFFFC, every power-up of that DME jumps to
- * 0x8000 forever. If the loader hangs, faults, or simply fails to enable its own flash writes,
- * the ECU never reaches its DS2 stack again and cannot be un-armed over OBD - with SA0 still
- * fully intact. That is a BDM-only brick that requires no erase at all.
+ * 0x8000 until something clears it. A loader that hangs there leaves an ECU that never reaches
+ * its DS2 stack again and cannot be un-armed over OBD - with SA0 still fully intact. That is a
+ * BDM-only brick that requires no erase at all.
  *
- * Two consequences are encoded here:
+ * Three consequences, the first two encoded here and the third in the loaders:
  *
  *  1. The magic must be the LAST thing written into the sector, so an interrupted staging leaves
  *     an ECU that still boots normally. `stagedWriteOrder` exists to make that checkable rather
  *     than a convention.
- *  2. The loader's FIRST successful flash operation must be to clear that magic (program zeros
- *     over it - a pure 1 -> 0 change needing no erase). Then the highest-probability loader bugs
- *     degrade to "power-cycle and you are back" instead of "bricked". `MAGIC_CLEARED` is the
- *     value it writes.
+ *  2. The loader's FIRST flash operation must be to clear that magic (program zeros over it - a
+ *     pure 1 -> 0 change needing no erase). `MAGIC_CLEARED` is the value it writes.
+ *  3. A loader that CANNOT clear it must not reset, because a reset is how it got there. It
+ *     restores the chip selects and jumps into the resident reset handler just past the magic
+ *     test (0x25C), so the bootloader comes up and answers DS2 with the magic still in flash -
+ *     where an ordinary calibration erase removes it. `runBlReplace` does that erase.
  *
  * ## The first-byte gate
  *
@@ -44,8 +46,9 @@
  * bytes (master `01 0E 00 D3`), so the gate is there to refuse to "run" a real calibration.
  * A loader must therefore not begin with its processor's forbidden byte.
  *
- * This module assembles and checks the sector. It does not build the 68k code - that comes from
- * `blLoaderPayload.generated.ts`, assembled and emulator-tested offline.
+ * This module assembles and checks the sector. It does not build the 68k code - that is
+ * `tools/loader/probe.s` and `tools/loader/replace.s`, assembled by `emulator/asm68k` and run on
+ * the emulator by `emulator/probeLoader.test.ts` and `emulator/replaceLoader.test.ts`.
  */
 import { assertWriteUnlocked } from './writeLock';
 import { SA0_LENGTH, verifyBootloaderCrc } from './bootloaderImage';
@@ -80,6 +83,47 @@ export const STAGED_MAGIC = 0x5aa556c9;
 
 /** What the loader programs over the magic to disarm itself. Pure 1 -> 0; no erase needed. */
 export const MAGIC_CLEARED = 0x00000000;
+
+/**
+ * Where the probe leaves its marks (CPU 0xFFC0-0xFFDF), and how many it leaves.
+ *
+ * After it has cleared the magic the probe stays where it is for about as long as four
+ * replacements would take, reading 16 KiB of flash over and over, and programs one word to zero
+ * after each pass. Sixteen words, sixteen passes. If anything on the board resets a processor that
+ * has stopped doing its ordinary work - the other processor, a supervisor, a watchdog nobody found
+ * in the firmware - the marks stop short, and the host can count them afterwards.
+ *
+ * That is the one question about a replacement that an emulator cannot answer and a probe that
+ * leaves at once does not ask: a reset in the second between the erase and the last programmed
+ * word is the failure nothing recovers from, and this finds out whether one comes, on this car,
+ * with nothing at stake. `tools/loader/probe.s` names the same two numbers PROGRESS and PASSES;
+ * blLoader.test.ts holds them together.
+ */
+export const PROBE_PROGRESS_OFFSET = 0x7fc0;
+export const PROBE_PASSES = 16;
+
+/** How many rehearsal passes left their mark, given the 32 bytes at `PROBE_PROGRESS_OFFSET`. */
+export function probePassesMarked(marks: Uint8Array): number {
+    if (marks.length !== 2 * PROBE_PASSES) {
+        throw new Error(`the probe leaves ${2 * PROBE_PASSES} bytes of marks, got ${marks.length}`);
+    }
+    let passes = 0;
+    while (passes < PROBE_PASSES && marks[2 * passes] === 0 && marks[2 * passes + 1] === 0) passes++;
+    // Marks are made in order. Anything but zeros followed by erased flash is not a count.
+    for (let i = 2 * passes; i < marks.length; i++) {
+        if (marks[i] !== 0xff) throw new Error('the probe marks are not a run of passes followed by erased flash');
+    }
+    return passes;
+}
+
+/**
+ * How long the host sends nothing after an armed DME has been powered up.
+ *
+ * The probe needs about fifteen seconds and a replacement about five, at the reset clock; three
+ * attempts at a slow erase are still inside this. Counted from the operator saying the ignition is
+ * back on, so the loader has had at least this long.
+ */
+export const LOADER_QUIET_MS = 45_000;
 
 /** Space available for loader code before the bootloader image begins. */
 export const LOADER_CODE_CAPACITY = BOOTLOADER_IMAGE_OFFSET - LOADER_CODE_OFFSET;

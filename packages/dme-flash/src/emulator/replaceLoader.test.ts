@@ -61,18 +61,27 @@ function stagedRig(options: {
     /** Leave the image region erased, as a mis-staged sector would be. */
     blankImage?: boolean;
     flashOptions?: ConstructorParameters<typeof Machine>[1];
+    /** The ECU the loader finds itself in: a standard M3 (the default) or one already CSL. */
+    resident?: 'standard-m3' | 'csl';
+    /** Edit the staged loader, to stand in for a different loader or a different bug. */
+    patch?: (bytes: Uint8Array) => void;
+    /** A loader assembled from edited source, for a constant too slow to wait out. */
+    assembled?: ReturnType<typeof assemble>;
 } = {}): Rig {
-    // Start from a real standard M3 ECU: its own bootloader in SA0, its own service block.
+    // Start from a real ECU: its own bootloader in SA0, its own service block.
     const processor = options.processor ?? 'master';
     const base = processor === 'master' ? 0 : FLASH_LENGTH;
-    const prepared = firmwareRig(stockImage!.slice(base, base + FLASH_LENGTH));
+    const source = options.resident === 'csl' ? cslImage! : stockImage!;
+    const prepared = firmwareRig(source.slice(base, base + FLASH_LENGTH));
     prepared.machine.writeByte(0xffd00e, 0x3c);
     if (prepared.call(0x2d16) !== 1) throw new Error('fixture could not enter data mode');
     const flash = prepared.machine.flash.array.slice();
 
     // Stage the calibration sector: erased, loader, replacement image, magic last.
+    const staged = Uint8Array.from((options.assembled ?? loader).bytes);
+    options.patch?.(staged);
     flash.fill(0xff, SECTOR_BASE, SECTOR_BASE + 0x8000);
-    flash.set(loader.bytes, SECTOR_BASE);
+    flash.set(staged, SECTOR_BASE);
     if (!options.blankImage) flash.set(extractSa0(cslImage!, processor), IMAGE_OFFSET);
     const crc = crc16Arc(flash.subarray(IMAGE_OFFSET, IMAGE_OFFSET + SA0_LENGTH));
     flash.set([crc >>> 8, crc & 0xff, (crc >>> 8) ^ 0xff, (crc & 0xff) ^ 0xff], 0xd000);
@@ -113,9 +122,31 @@ function stagedRig(options: {
     return rig;
 }
 
-function run(rig: Rig, maxInstructions = 4_000_000): 'done' | 'giveup' {
-    rig.cpu.run(() => rig.cpu.pc === rig.doneAddress || rig.cpu.pc === rig.giveupAddress, maxInstructions);
-    return rig.cpu.pc === rig.doneAddress ? 'done' : 'giveup';
+/** Where the resident reset handler carries on when its magic test does not match. */
+const RESIDENT_CONTINUES = 0x25c;
+const RESIDENT_MAIN_LOOP = 0x320;
+const HALT = loader.labels.get('HALTADDR')!;
+
+/** The four ways the loader ends: finished, refused, handed over to the resident code, halted. */
+function run(rig: Rig, maxInstructions = 4_000_000): 'done' | 'giveup' | 'handover' | 'halt' {
+    const { cpu } = rig;
+    cpu.run(() => cpu.pc === rig.doneAddress || cpu.pc === rig.giveupAddress
+        || cpu.pc === RESIDENT_CONTINUES || cpu.pc === HALT, maxInstructions);
+    if (cpu.pc === rig.doneAddress) return 'done';
+    if (cpu.pc === RESIDENT_CONTINUES) return 'handover';
+    return cpu.pc === HALT ? 'halt' : 'giveup';
+}
+
+/** Find an instruction's bytes in the loader and replace them with NOPs. */
+function nopOut(bytes: Uint8Array, hex: string): void {
+    const pattern = hex.match(/../g)!.map((b) => parseInt(b, 16));
+    for (let i = 0; i + pattern.length <= bytes.length; i += 2) {
+        if (pattern.every((b, j) => bytes[i + j] === b)) {
+            for (let j = 0; j < pattern.length; j += 2) { bytes[i + j] = 0x4e; bytes[i + j + 1] = 0x71; }
+            return;
+        }
+    }
+    throw new Error(`instruction ${hex} is not in the loader`);
 }
 
 function magicAt(machine: Machine): number {
@@ -142,9 +173,13 @@ describe('the replacement loader, as a program', () => {
 
     it('copies both flash routines whole, with the single-word entry inside the block', () => {
         const l = loader.labels;
+        expect(l.get('erase_stub')!).toBeGreaterThan(l.get('ramcode')!);
+        expect(l.get('prog_stub')!).toBeGreaterThan(l.get('erase_stub')!);
         expect(l.get('prog_one')!).toBeGreaterThan(l.get('prog_stub')!);
-        expect(l.get('prog_one')!).toBeLessThan(l.get('prog_end')!);
-        expect(l.get('erase_end')! - l.get('erase_stub')!).toBeGreaterThan(0);
+        expect(l.get('prog_one')!).toBeLessThan(l.get('ramcode_end')!);
+        // Everything that runs while the device is busy, and the vector trampoline, in one block
+        // that fits between the stack and the vector table's end.
+        expect(l.get('ramcode_end')! - l.get('ramcode')!).toBeLessThanOrEqual(0x400);
     });
 });
 
@@ -397,5 +432,160 @@ describe('negative controls', () => {
         run(rig);
         expect(rig.erasedSa0).toBe(true);
         expect(rig.vbrAtErase).toBe(0);   // the hazard the real loader avoids
+    });
+});
+
+describe.each(['standard-m3', 'csl'] as const)(
+    'when the loader cannot disarm an ECU whose bootloader is %s, it hands over instead of looping', (resident) => {
+        // The first time this loader runs in a car, the bootloader around it is the standard M3
+        // one; on a repeat it is the CSL one. The way out has to recognise both.
+        const quiet = { watchdogInstructions: 5_000_000 };
+
+        maybe.each(['master', 'slave'] as const)('%s: a magic cell that refuses to program ends in the resident bootloader', (processor) => {
+            const rig = stagedRig({ processor, resident, flashOptions: { ...quiet, stuckByteOffset: MAGIC_OFFSET } });
+            const sa0 = rig.machine.flash.array.slice(0, SA0_LENGTH);
+
+            expect(run(rig)).toBe('handover');
+            expect(rig.erasedSa0).toBe(false);
+            expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(sa0);
+            expect(magicAt(rig.machine)).toBe(MAGIC);      // still armed, and the host can read that
+            expect(rig.cpu.vbr).toBe(0);
+            expect(rig.cpu.a[3]).toBe(processor === 'master' ? 0x3ffc : 0x3fe0);
+            expect(rig.machine.csorbt).toBe(0x7b70);
+            expect(rig.machine.csor0).toBe(0);
+
+            // And the resident code then reaches its command loop, on the bytes of a real ECU.
+            rig.cpu.run(() => rig.cpu.pc === RESIDENT_MAIN_LOOP, 200_000);
+            expect(rig.cpu.pc).toBe(RESIDENT_MAIN_LOOP);
+            expect(rig.machine.readByte(0xffe50c)).toBe(1);
+            expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(sa0);
+        });
+
+        maybe('writes that never reach the flash end the same way, with nothing erased', () => {
+            // CS0 never enabled: the board fault the earlier loader had by construction.
+            const rig = stagedRig({ resident, flashOptions: quiet, patch: (bytes) => nopOut(bytes, '33fc70f000fffa4e') });
+            const before = rig.machine.flash.array.slice();
+            expect(run(rig)).toBe('handover');
+            expect(rig.machine.flash.array).toEqual(before);
+            expect(rig.machine.violations.some((v) => v.kind === 'flash-write-blocked')).toBe(true);
+        });
+
+        maybe('an exception before the magic is gone ends the same way', () => {
+            const rig = stagedRig({ resident, flashOptions: quiet });
+            const before = rig.machine.flash.array.slice();
+            // Level 7 autovector: the one interrupt SR = $2700 does not mask.
+            rig.cpu.run(() => rig.cpu.vbr !== 0, 100_000);
+            for (let i = 0; i < 8; i++) rig.cpu.step();
+            expect(magicAt(rig.machine)).toBe(MAGIC);
+            rig.cpu.raiseException(31);
+            expect(run(rig)).toBe('handover');
+            expect(rig.machine.flash.array).toEqual(before);
+        });
+
+        maybe('it will not jump into resident code it was not written against', () => {
+            const rig = stagedRig({ resident, flashOptions: { ...quiet, stuckByteOffset: MAGIC_OFFSET } });
+            rig.machine.flash.array[0x25d]! ^= 0x01;
+            expect(run(rig)).toBe('giveup');
+            expect(rig.erasedSa0).toBe(false);
+        });
+    });
+
+describe('exceptions once the ECU is disarmed', () => {
+    maybe('before the erase: halt, watchdog, and the old bootloader is still there', () => {
+        const rig = stagedRig();
+        const sa0 = rig.machine.flash.array.slice(0, SA0_LENGTH);
+        rig.cpu.run(() => magicAt(rig.machine) === 0 && !rig.machine.flash.busy, 200_000);
+        for (let i = 0; i < 40; i++) rig.cpu.step();        // past the read-back and the retarget
+        expect(rig.erasedSa0).toBe(false);
+        rig.cpu.raiseException(31);
+        expect(run(rig)).toBe('halt');
+        expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(sa0);
+        expect(magicAt(rig.machine)).toBe(0);
+        // Nothing services the watchdog from the halt.
+        rig.cpu.run(() => rig.machine.watchdogFired, 5000);
+        expect(rig.machine.watchdogFired).toBe(true);
+    });
+
+    maybe('during the rewrite: halt, not a second erase on registers nobody can vouch for', () => {
+        // This is the window no software closes. What the loader must not do is make it worse:
+        // it does not run on, and it does not hand over to a bootloader that is half written.
+        const rig = stagedRig();
+        rig.cpu.run(() => rig.erasedSa0 && !rig.machine.flash.busy
+            && rig.machine.flash.array[0x1000] !== 0xff, 2_000_000);
+        const partly = rig.machine.flash.array.slice(0, SA0_LENGTH);
+        rig.cpu.raiseException(2);
+        expect(run(rig)).toBe('halt');
+        expect(rig.cpu.pc).not.toBe(RESIDENT_CONTINUES);
+        expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(partly);
+    });
+});
+
+describe('the loader does not depend on the state it is handed', () => {
+    maybe('everything the resident init programs already programmed, watchdog control already spent', () => {
+        const rig = stagedRig();
+        rig.machine.enterAsResidentInitLeavesIt();
+        expect(run(rig)).toBe('done');
+        expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(extractSa0(cslImage!, 'master'));
+        expect(rig.machine.violations).toEqual([]);
+    });
+
+    maybe('a board that straps the CS0 pin as bus request at reset', () => {
+        const rig = stagedRig({ flashOptions: { resetCspar0: 0x3ff7 } });
+        expect(run(rig)).toBe('done');
+        expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(extractSa0(cslImage!, 'master'));
+    });
+
+    maybe.each([
+        ['the CS0 pin function', '33fc2fff00fffa44', 0x3ff7],
+        ['the CS0 block', '33fc000600fffa4c', 0x3fff],
+        ['CSBOOT made read-only', '33fc68f000fffa4a', 0x3fff],
+        ['CS0 enabled for writes', '33fc70f000fffa4e', 0x3fff],
+    ] as const)('and without %s nothing is erased: it hands over', (_what, instruction, strap) => {
+        const rig = stagedRig({
+            flashOptions: { resetCspar0: strap, watchdogInstructions: 5_000_000 },
+            patch: (bytes) => nopOut(bytes, instruction),
+        });
+        const before = rig.machine.flash.array.slice();
+        expect(run(rig)).toBe('handover');
+        expect(rig.machine.flash.array).toEqual(before);
+    });
+});
+
+describe('a flash device that never answers', () => {
+    const source = readFileSync('tools/loader/replace.s', 'utf8');
+
+    it('is waited on for as long as the timing analysis assumed, and no longer', () => {
+        // The bounds the estimates in docs/bootloader-replacement.md are built on. A word
+        // programs in microseconds and a sector erases in about a second; these are more than a
+        // second and more than a minute of polling at the reset clock.
+        expect(loader.labels.get('PROGPOLLS')).toBe(0x00010000);
+        expect(loader.labels.get('ERASEPOLLS')).toBe(0x00800000);
+    });
+
+    maybe('an erase that never finishes and never reports is given up on, attempt by attempt', () => {
+        // No DQ5, no DQ7: the device is simply silent. Writes are cut off once the magic is gone
+        // (CS0 parked again) and the word being polled has DQ7 and DQ5 clear, so the poll has
+        // nothing to end on but its own bound - shortened here, in source, to keep the test short.
+        const silent = (assembled: ReturnType<typeof assemble>): Rig => {
+            const rig = stagedRig({ assembled, flashOptions: { watchdogInstructions: 400 } });
+            rig.machine.flash.array.set([0x00, 0x00], 0);     // DQ7 = 0, DQ5 = 0 at the polled word
+            rig.cpu.run(() => magicAt(rig.machine) === 0 && !rig.machine.flash.busy, 200_000);
+            for (let i = 0; i < 40; i++) rig.cpu.step();
+            rig.machine.csor0 = 0x6030;                        // from here no write strobes
+            return rig;
+        };
+        const quick = assemble(source.replace(/^ERASEPOLLS\s+equ\s+\S+/m, 'ERASEPOLLS  equ     $00000400'));
+        expect(quick.bytes.length).toBe(loader.bytes.length);
+        const rig = silent(quick);
+        const sa0 = rig.machine.flash.array.slice(0, SA0_LENGTH);
+        expect(run(rig, 2_000_000)).toBe('giveup');
+        expect(rig.machine.watchdogFired).toBe(false);         // serviced inside the poll throughout
+        expect(rig.machine.flash.array.slice(0, SA0_LENGTH)).toEqual(sa0);
+
+        // That it was the bound that ended it: with the shipped one, the same ECU is still in its
+        // first poll two million instructions later - and still servicing the watchdog.
+        const patient = silent(loader);
+        expect(() => run(patient, 2_000_000)).toThrow(/budget/);
+        expect(patient.machine.watchdogFired).toBe(false);
     });
 });

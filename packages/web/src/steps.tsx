@@ -10,6 +10,7 @@ import {
     SA0_LENGTH, STAGED_MAGIC, MAGIC_OFFSET, STAGING_DS2_ADDRESS, FREE_IDENTIFIERS,
     HARDWARE_WRITE_ENABLED, CENSORED_RANGE, VANOS_OFFSETS,
     type BootloaderReport, type EncodingChecksumReport, type PatchedBootloader, type Processor,
+    LOADER_QUIET_MS,
 } from 'dme-flash';
 import { Card, Choice, Readout, SubAction, Warning } from './components';
 import type {
@@ -19,7 +20,7 @@ import type {
 /** Which program a conversion writes. Two answers, and they do not interact with the six builds. */
 export type ProgramChoice = 'factory' | 'patched';
 import { t } from './copy';
-import type { StageKind } from './wizard';
+import { stageArmsLoader, type StageKind } from './wizard';
 import type { LinkBlock } from './platform';
 
 const hex = (n: number, width = 4): string => `0x${n.toString(16).toUpperCase().padStart(width, '0')}`;
@@ -253,9 +254,10 @@ export interface JobStage {
 export function stageName(stage: JobStage): string {
     const c = t();
     switch (stage.kind) {
-        case 'probe': return c.planStageProbe;
+        case 'probe': return c.planStageProbe(stage.processor ?? '');
         case 'bootloader': return c.planStageBootloader(stage.processor ?? '');
         case 'program': return c.planStageProgram;
+        case 'restore': return c.planStageRestore;
     }
 }
 
@@ -576,6 +578,11 @@ export function SpeedStep(
                 lockedReason={fastLocked}
                 tone="caution"
             />
+            {/* Said where the choice is made. The session declines FAST ENTRY whenever the counter
+                shows a programming mode (docs/fast-entry.md), and at this step of a conversion the
+                master always does: without this line the option reads as a promise the run then
+                breaks in a notice nobody chose to read. */}
+            <p className="text-[10px] leading-[1.6] text-amber-400">{c.speedFastMidConversion}</p>
             <div className="rounded-lg bg-slate-900 p-3">
                 <p className="text-[10px] leading-[1.6] text-slate-500">{c.speedEstimate(slowSeconds, fastSeconds)}</p>
                 <div className="mt-3 grid grid-cols-2 gap-3">
@@ -645,6 +652,20 @@ export type ReviewFacts =
             readonly changedBytes: number;
         } | null;
         writeBytes: number;
+    }
+    | {
+        /**
+         * Writing the calibration back from the first backup.
+         *
+         * Nothing here is read off the DME: what it holds is found out by the run itself, before
+         * its erase. These are the facts that are true whatever it finds.
+         */
+        kind: 'restore';
+        writeBytes: number;
+        /** How many places the program is sampled at before the erase, both processors together. */
+        programPlaces: number;
+        /** Processors whose bootloader is already the CSL one, and stays so. */
+        replaced: readonly Processor[];
     };
 
 export function ReviewStep(
@@ -653,6 +674,7 @@ export function ReviewStep(
     const c = t();
     if (facts.kind === 'program') return <ReviewProgram facts={facts} acked={acked} onAck={onAck} />;
     if (facts.kind === 'probe') return <ReviewProbe facts={facts} acked={acked} onAck={onAck} />;
+    if (facts.kind === 'restore') return <ReviewRestore facts={facts} acked={acked} onAck={onAck} />;
     const stage = STAGING_DS2_ADDRESS[facts.processor];
     return (
         <Card title={c.reviewTitle} body={c.reviewBody}>
@@ -793,7 +815,7 @@ function ReviewProbe(
                 </span>
                 <ul className="mt-2 space-y-1.5">
                     {[c.reviewProbeProvesEntry, c.reviewProbeProvesRam,
-                        c.reviewProbeProvesStub, c.reviewProbeProvesFlash].map((line) => (
+                        c.reviewProbeProvesStub, c.reviewProbeProvesFlash, c.reviewProbeProvesDwell].map((line) => (
                         <li key={line} className="flex gap-2 text-[10px] leading-[1.5] text-slate-400">
                             <span className="text-blue-500 shrink-0" aria-hidden="true">&bull;</span>
                             <span>{line}</span>
@@ -939,6 +961,92 @@ function ReviewProgram(
     );
 }
 
+/**
+ * The review of a calibration restore.
+ *
+ * Its own screen, and not the program stage's with fewer rows, because what the operator is
+ * agreeing to is different in kind: nothing new goes onto the DME, and the question is what the
+ * DME is afterwards. So it says what is checked before the erase, what a stop part-way leaves, and
+ * what stays as it is - including a bootloader that is already replaced.
+ *
+ * No point-of-no-return block: nothing here writes the magic or a bootloader, and borrowing that
+ * warning would teach the operator to read past it on the screens where it is true.
+ */
+function ReviewRestore(
+    { facts, acked, onAck }:
+    { facts: Extract<ReviewFacts, { kind: 'restore' }>; acked: boolean; onAck: (v: boolean) => void },
+): ReactNode {
+    const c = t();
+    return (
+        <Card title={c.reviewRestoreTitle} body={c.reviewBody}>
+            <div className="rounded-lg bg-slate-900 p-3 grid grid-cols-2 gap-x-3 gap-y-3">
+                <Readout label="SOURCE" value="FIRST BACKUP" tone="key" />
+                <Readout label="LINK" value="9600" />
+                <Readout label="ERASES" value="CALIBRATION x2" tone="warn" />
+                <Readout label="WRITES" value={`${facts.writeBytes.toLocaleString()} B`} tone="warn" />
+                <Readout label="SA0" value="NOT WRITTEN" tone="ok" />
+                <Readout label="PROGRAM" value="NOT WRITTEN" tone="ok" />
+            </div>
+
+            <p className="text-[11px] leading-[1.6] text-slate-400">{c.reviewRestoreWhat}</p>
+
+            <div className="rounded-lg bg-slate-900 p-3">
+                <span className="text-[9px] font-bold tracking-widest uppercase text-slate-500">
+                    {c.reviewRestoreChecksTitle}
+                </span>
+                <ul className="mt-2 space-y-1.5">
+                    {[
+                        c.reviewRestoreCheckEcu,
+                        c.reviewRestoreCheckProgram(facts.programPlaces),
+                        c.reviewRestoreCheckCounter,
+                        c.reviewRestoreCheckNewer,
+                    ].map((line) => (
+                        <li key={line} className="flex gap-2 text-[10px] leading-[1.5] text-slate-400">
+                            <span className="text-blue-400 shrink-0" aria-hidden="true">&bull;</span>
+                            <span>{line}</span>
+                        </li>
+                    ))}
+                </ul>
+                <p className="mt-2 text-[10px] leading-[1.5] text-slate-400">{c.reviewRestoreRefuses}</p>
+            </div>
+
+            <p className="text-[10px] leading-[1.6] text-slate-500">{c.reviewRestoreCounter}</p>
+
+            <div className="rounded-lg bg-slate-900 p-3">
+                <span className="text-[9px] font-bold tracking-widest uppercase text-amber-500">
+                    {c.reviewRestoreIfItStopsTitle}
+                </span>
+                <p className="mt-2 text-[10px] leading-[1.5] text-slate-400">{c.reviewRestoreIfItStops}</p>
+            </div>
+
+            <div className="rounded-lg bg-slate-900 p-3">
+                <span className="text-[9px] font-bold tracking-widest uppercase text-slate-500">
+                    {c.reviewRestoreAfterTitle}
+                </span>
+                <p className="mt-2 text-[10px] leading-[1.5] text-slate-400">{c.reviewRestoreAfter}</p>
+            </div>
+
+            {/* Only when it is true of this DME: exactly one bootloader replaced. With both replaced
+                the master is waiting for a program and the run refuses, saying so. */}
+            {facts.replaced.length === 1 && (
+                <Warning title={c.targetMixedTitle}>{c.reviewRestoreMixed(facts.replaced[0]!)}</Warning>
+            )}
+
+            <label className="flex items-center gap-3 rounded-lg bg-slate-900 p-3 min-h-[56px]">
+                <input
+                    type="checkbox"
+                    checked={acked}
+                    onChange={(e) => onAck(e.target.checked)}
+                    className="w-4 h-4 accent-blue-500 bg-slate-700 shrink-0"
+                />
+                <span className={`text-[10px] font-bold tracking-widest uppercase ${acked ? 'text-blue-400' : 'text-slate-400'}`}>
+                    {c.reviewAck}
+                </span>
+            </label>
+        </Card>
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 
 /**
@@ -949,22 +1057,44 @@ function ReviewProgram(
  * been carried out, and it says plainly that abandoning it does not undo anything.
  */
 export function RunStep(
-    { stage, running, awaitingPowerCycle, practice }:
-    { stage: JobStage | null; running: boolean; awaitingPowerCycle: boolean; practice?: boolean },
+    { stage, running, awaitingPowerCycle, quietSeconds, practice }:
+    {
+        stage: JobStage | null; running: boolean; awaitingPowerCycle: boolean;
+        /** Seconds left of the silence after the power cycle, or null when it is not running. */
+        quietSeconds: number | null;
+        practice?: boolean;
+    },
 ): ReactNode {
     const c = t();
     const title = stage ? stageName(stage) : c.flashTitle;
+    // Asked of the wizard, not inferred here from "is it the program stage" - see `stageArmsLoader`.
+    const arms = stageArmsLoader(stage?.kind);
+    const restoring = stage?.kind === 'restore';
 
     if (awaitingPowerCycle) {
         return (
-            <Card title={c.powerCycleTitle} body={stage?.kind === 'program' ? c.programPowerCycleBody : c.powerCycleBody}>
-                {stage?.kind !== 'program' && <Warning title={c.reviewPointOfNoReturn}>{c.powerCycleNoCancel}</Warning>}
+            <Card
+                title={c.powerCycleTitle}
+                body={restoring ? c.restorePowerCycleBody
+                    : arms ? c.powerCycleBody(LOADER_QUIET_MS / 1000) : c.programPowerCycleBody}
+            >
+                {arms && <Warning title={c.reviewPointOfNoReturn}>{c.powerCycleNoCancel}</Warning>}
+            </Card>
+        );
+    }
+
+    // The loader's own time. The screen that was up a moment ago asked for something to be done
+    // with the key; this one has to say, just as plainly, that nothing is to be done with it now.
+    if (quietSeconds !== null) {
+        return (
+            <Card title={c.quietTitle} body={c.quietBody(quietSeconds)}>
+                <Warning title={c.quietWarnTitle}>{c.quietWarn}</Warning>
             </Card>
         );
     }
 
     return (
-        <Card title={title} body={running ? c.flashNoCancel : c.flashArmed}>
+        <Card title={title} body={running ? c.flashNoCancel : restoring ? c.restoreReady : c.flashArmed}>
             {practice && !running && (
                 <p className="text-[10px] leading-[1.6] text-amber-400">{c.practiceRuns}</p>
             )}
@@ -973,11 +1103,19 @@ export function RunStep(
                     <div className="flex items-center gap-1.5">
                         <span className="w-1 h-3 bg-indigo-400 rounded-sm" aria-hidden="true" />
                         <span className="text-[9px] font-bold tracking-widest uppercase text-indigo-400">
-                            {c.lockedTitle}
+                            {restoring ? c.restoreLocked : c.lockedTitle}
                         </span>
                     </div>
-                    <p className="mt-2 text-[10px] leading-[1.6] text-slate-300">{c.lockedBody}</p>
-                    <p className="mt-2 text-[10px] leading-[1.6] text-slate-500">{c.lockedHow}</p>
+                    {/* The restore's own words: the lock is the same switch, and what a press does
+                        under it is not what FLASH does - nothing is sent at all. */}
+                    {restoring
+                        ? <p className="mt-2 text-[10px] leading-[1.6] text-slate-300">{c.restoreLockedBody}</p>
+                        : (
+                            <>
+                                <p className="mt-2 text-[10px] leading-[1.6] text-slate-300">{c.lockedBody}</p>
+                                <p className="mt-2 text-[10px] leading-[1.6] text-slate-500">{c.lockedHow}</p>
+                            </>
+                        )}
                 </div>
             )}
         </Card>

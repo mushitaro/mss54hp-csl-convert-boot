@@ -24,9 +24,10 @@ import type { Processor } from './imageLayout';
 const loader = assemble(readFileSync('tools/loader/replace.s', 'utf8'));
 
 /** A run against a simulated ECU, with the ignition cycled by a stub. */
-async function convert(processor: Processor, options: { failPowerCycle?: boolean } = {}) {
+async function convert(processor: Processor, options: { failPowerCycle?: boolean; cannotWrite?: boolean } = {}) {
     const image = practiceEcuImage();
     const { transport, dme } = practiceProgrammingTransport(image, { batchMs: 0 });
+    if (options.cannotWrite) dme.loaderFault = { kind: 'cannot-write' };
     const session = new Ds2Session(transport, { delay: async () => {} });
     const events: string[] = [];
     const phases: string[] = [];
@@ -151,6 +152,30 @@ describe('replacing a bootloader over DS2, against a simulated ECU', () => {
             await expect(runBlReplace(session, plan, intended, { onPowerCycle: async () => {} }))
                 .rejects.toThrow(/does not read back as written/);
         });
+    });
+});
+
+describe('a replacement whose loader could not write to the flash', () => {
+    it.each(['slave', 'master'] as const)('%s: nothing is replaced, and the ECU is not left armed', async (processor) => {
+        const { outcome, image, events, phases } = await convert(processor, { cannotWrite: true });
+        const base = processor === 'master' ? 0 : 0x80000;
+
+        // The bootloader it started with, untouched: the loader gave up before any erase.
+        expect(outcome.matchesIntended).toBe(false);
+        expect(Array.from(image.subarray(base, base + SA0_LENGTH))).toEqual(Array.from(practiceSa0(processor)));
+        expect(outcome.magicCleared).toBe(false);
+
+        // Armed and answering is not a state to hand back to the operator.
+        expect(outcome.disarmedByHost).toBe(true);
+        expect(image.subarray(base + 0x8000, base + 0x10000).every((b) => b === 0xff)).toBe(true);
+        expect(phases).toContain('disarm');
+        expect(events.join('\n')).toMatch(/DISARMED over DS2/);
+    });
+
+    it('waits out the quiet period before it reads anything back', async () => {
+        const { phases } = await convert('slave');
+        expect(phases.indexOf('quiet')).toBeGreaterThan(phases.indexOf('power-cycle'));
+        expect(phases.indexOf('read-after')).toBeGreaterThan(phases.indexOf('quiet'));
     });
 });
 

@@ -19,7 +19,7 @@ import { describe, it, expect } from 'vitest';
 import { stageName, type JobStage } from './steps';
 import { STEPS, stageSteps, type StageKind } from './wizard';
 
-const KINDS: readonly StageKind[] = ['probe', 'bootloader', 'program'];
+const KINDS: readonly StageKind[] = ['probe', 'bootloader', 'program', 'restore'];
 
 function stageOf(kind: StageKind): JobStage {
     return { id: kind, kind, processor: 'slave', done: false };
@@ -31,6 +31,15 @@ describe('naming a stage', () => {
         expect(new Set(names).size, `two stages share a name: ${names.join(' / ')}`)
             .toBe(KINDS.length);
         for (const name of names) expect(name.length).toBeGreaterThan(0);
+    });
+
+    it('does not call the calibration restore by the name of a stage that writes something new', () => {
+        // The same failure, for the kind added after it: a RESTORE button under the title of the
+        // CSL program write, or of a bootloader replacement.
+        const restore = stageName(stageOf('restore'));
+        for (const kind of ['probe', 'bootloader', 'program'] as const) {
+            expect(restore).not.toBe(stageName(stageOf(kind)));
+        }
     });
 
     it('does not call the probe by the program stage name', () => {

@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-    SETUP_STEPS, BOOTLOADER_STAGE_STEPS, PROGRAM_STAGE_STEPS, STEPS,
-    isSetupStep, stageSteps, walkOrder, type StageKind, type StepId,
+    SETUP_STEPS, BOOTLOADER_STAGE_STEPS, PROGRAM_STAGE_STEPS, RESTORE_STAGE_STEPS, STEPS,
+    isSetupStep, stageArmsLoader, stageSteps, walkOrder, type StageKind, type StepId,
 } from './wizard';
 
-const KINDS: (StageKind | undefined)[] = ['probe', 'bootloader', 'program', undefined];
+const KINDS: (StageKind | undefined)[] = ['probe', 'bootloader', 'program', 'restore', undefined];
 
 describe('the wizard walking order', () => {
     it('never lists a step twice', () => {
@@ -62,5 +62,37 @@ describe('the wizard walking order', () => {
         }
         expect(stageSteps('program')).toBe(PROGRAM_STAGE_STEPS);
         expect(stageSteps('bootloader')).toBe(BOOTLOADER_STAGE_STEPS);
+        expect(stageSteps('restore')).toBe(RESTORE_STAGE_STEPS);
+    });
+});
+
+describe('writing the calibration back', () => {
+    it('chooses nothing: no hardware questions and no speed', () => {
+        expect(RESTORE_STAGE_STEPS).not.toContain('PATCH');
+        expect(RESTORE_STAGE_STEPS).not.toContain('SPEED');
+        expect(RESTORE_STAGE_STEPS).toContain('REVIEW');
+    });
+
+    it('goes back from its review to the plan, and past the plan to the backup', () => {
+        // BACK walks this order backwards and skips what is not reachable. Chosen on BACKUP, PLAN
+        // is not reachable, so the step before PLAN has to be BACKUP.
+        const order = walkOrder('restore');
+        expect(order[order.indexOf('REVIEW') - 1]).toBe('PLAN');
+        expect(order[order.indexOf('PLAN') - 1]).toBe('BACKUP');
+    });
+});
+
+describe('which stages arm a loader', () => {
+    it('is the two that write the magic, and no stage at all', () => {
+        expect(stageArmsLoader('probe')).toBe(true);
+        expect(stageArmsLoader('bootloader')).toBe(true);
+        expect(stageArmsLoader(undefined)).toBe(true);
+    });
+
+    it('is not the program write, and not the calibration restore', () => {
+        // The restore is the regression this guards: `kind !== 'program'` called it armed, and
+        // the ignition prompt would have told the operator a loader runs at the next power-up.
+        expect(stageArmsLoader('program')).toBe(false);
+        expect(stageArmsLoader('restore')).toBe(false);
     });
 });
