@@ -12,20 +12,29 @@
  * waiting for a timeout. That is what keeps a slow-but-healthy link from being mistaken for a
  * dead one - and on this ECU a healthy link really is slow: a sector erase can take a minute.
  *
- * Everything here is transport-agnostic. `ByteTransport` is the only thing a caller has to
- * provide, so the whole stack runs against a simulated DME in tests and against Web Serial on a
- * car without either side knowing the difference.
+ * One exchange - the echo, the waiting, the start of an answer, and keeping a late answer from being
+ * taken for the next one - is carried by Mate's link (`packages/mate`), by what `dmePeer.ts` says about
+ * this DME. What stays here is this tool's own: how often a read is asked and how long the line rests in
+ * between, that a write goes out once, and the gate in front of every telegram.
+ *
+ * The whole stack runs against a simulated DME (`ByteTransport`) in tests and against Mate's USB cable
+ * (`dmeCable.ts`) on a car, without either side knowing the difference.
  */
 import {
-    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, expectedDs2Length, toHex, type Ds2Response,
+    CableError, Link, LinkError, permitWrite, type CablePort, type OwnSteps, type Steps,
+} from '../../mate/index';
+import {
+    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, toHex, type Ds2Response,
 } from './ported/ds2-tool/ds2';
+import { asCable, isUnplugged, type DmeCable } from './dmeCable';
+import { DS2_FRAMING, dmeAt, markerFor } from './dmePeer';
 import { classifyEchoMismatch, type EchoMismatchAnalysis } from './echoMismatch';
 import { assertHardwareWriteUnlocked, tierForAddress, type WriteTier } from './writeLock';
 import { Command, writeNibbleAllowed, eraseNibbleAllowed } from './telegrams';
 import { Segment } from './ported/ds2-tool/programming';
 import { resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
 
-/** Bytes in, bytes out. Implemented by Web Serial, by a mock, or by anything else. */
+/** Bytes in, bytes out: what a simulated DME offers. `asCable` hands it to the link. */
 export interface ByteTransport {
     write(bytes: Uint8Array): Promise<void>;
     /** Read exactly `count` bytes, or reject when `timeoutMs` elapses first. */
@@ -81,7 +90,9 @@ export interface ByteTransport {
 
 export type Ds2ErrorKind =
     | 'timeout' | 'echo-mismatch' | 'checksum' | 'malformed' | 'refused-by-write-lock'
-    | 'concurrent-exchange';
+    | 'concurrent-exchange'
+    /** The cable left the USB bus. Nothing is repeated: only a person can put it back. */
+    | 'unplugged';
 
 export class Ds2LinkError extends Error {
     constructor(readonly kind: Ds2ErrorKind, message: string) {
@@ -126,22 +137,6 @@ export const TIMEOUTS = {
 /** Read retries, matching the reference tuner's `CHUNK_RETRY_ATTEMPTS`. */
 export const READ_RETRY_ATTEMPTS = 5;
 
-/** How many short reads `settle` tries. Each one that meets a late answer uses up a round. */
-const SETTLE_ROUNDS = 6;
-
-/**
- * What a read knows about its own answer, for `transceiveIdempotent`.
- *
- * A memory answer does not say which address it is for. One that comes after its request was given up
- * on is indistinguishable from the answer to the next request of the same length.
- */
-export interface RepeatableRead {
-    /** Throws when an intact answer is not the one asked for. It is then asked for again. */
-    accept(response: Ds2Response): void;
-    /** A harmless read whose answer cannot be mistaken for the wanted one, another each time. */
-    probe(round: number): { data: Uint8Array; answers(response: Ds2Response): boolean };
-}
-
 /** Maximum attempts, with two read-backs proving an erased target before each replay. */
 export const WRITE_RETRY_ATTEMPTS = 3;
 
@@ -166,12 +161,43 @@ export interface Ds2LinkOptions {
     readonly onTraffic?: (direction: 'tx' | 'rx', bytes: Uint8Array) => void;
 }
 
+/** The pause inside the cable after its reader was started again. Sized to a break on the wire. */
+const RESUME_MS = 100;
+
+const SOURCE = 'The values above, as the reference tuner measured them on a car. Chosen on a simulated DME: asking the marker again';
+
+/** Mate's own way of repeating and clearing is not used: every try is one question to it. These are its fallbacks. */
+const STEPS: Steps = {
+    againAfterMs: RETRY_BACKOFF_MS, faultRestMs: BREAK_SETTLE_MS, faultRounds: 1, settleMs: 0,
+    quietMs: 0, quietRounds: 0, resumeMs: RESUME_MS, source: SOURCE,
+};
+const asking = (clear: OwnSteps['clear']): OwnSteps => ({
+    clear, settle: 'never', afterFault: 'started-again', clearAtEnd: false, markAgainAfterMs: RETRY_BACKOFF_MS, source: SOURCE,
+});
+/** What waits on the line is dropped first. On a clean line this does nothing. */
+const WHEN_WAITING = asking('when-waiting');
+/** After a failure: the chip is emptied too, which may still hold bytes nobody has seen. */
+const CLEARED = asking('every-try');
+/** A write goes out onto the line as it is. */
+const AS_IT_IS = asking('after-a-failure');
+
+const UNPLUGGED = 'the USB device disconnected - unplug and replug the cable, then reconnect';
+
+/** Everything that may go out and changes nothing. What is in neither list is refused. */
+const READS: ReadonlySet<number> = new Set([
+    Command.Ident, Command.ReadMemory, Command.EncodingChecksum, Command.Login, Command.BaudRate,
+    Command.KeepAlive, Command.EndDiagnostics,
+]);
+const changesTheDme = (data: Uint8Array): boolean => data[0] === Command.ProgramControl || data[0] === Command.Jump;
+
 const defaultDelay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class Ds2Link {
     private readonly address: number;
     private readonly delay: (ms: number) => Promise<void>;
-    private readonly onTraffic: ((direction: 'tx' | 'rx', bytes: Uint8Array) => void) | undefined;
+    private readonly cable: DmeCable;
+    private readonly dme: ReturnType<typeof dmeAt>;
+    private readonly link: Link;
 
     /**
      * Whether a frame is on the wire right now. One at a time, and it is enforced rather than
@@ -180,12 +206,8 @@ export class Ds2Link {
      * The K-line is half duplex and every exchange is write-echo-header-body. Two overlapping
      * exchanges do not produce two conversations, they produce one stream of interleaved bytes in
      * which each side reads the other's echo - and the symptom is an echo mismatch that looks
-     * exactly like a failing cable. The reference tuner added its `CommandGate` after finding a
-     * UI-level guard standing in for a link-level one, and noted that a UI guard holds only while
-     * every request comes from a user action.
-     *
-     * The transport depends on this too: its reader parks a single waiter, which is only sufficient
-     * because `read` is never re-entered. That was a comment; this makes it a fact.
+     * exactly like a failing cable. Mate's link would put the second one in a queue. Here it is
+     * refused: a caller that overlaps has a sequencing bug, and a queue would hide it.
      *
      * Scope is deliberately one exchange, not one operation. Sequencing whole operations - not
      * interleaving a read into the middle of an erase-then-write - is the caller's job, and the
@@ -194,14 +216,31 @@ export class Ds2Link {
      */
     private exchanging = false;
 
-    /** A request went unanswered, so its answer may still be on its way. Outlives the failed read. */
-    private answerOwed = false;
-    private probes = 0;
+    /** An exchange failed and the line was not cleared since. */
+    private unclear = false;
+    /** An intact answer was not the one asked for. Nothing says what else is on its way. */
+    private doubtful = false;
+    /** The last read that failed never went out: the marker in front of it had no answer. */
+    private heldBack = false;
 
-    constructor(private readonly transport: ByteTransport, options: Ds2LinkOptions = {}) {
+    constructor(link: DmeCable | ByteTransport, options: Ds2LinkOptions = {}) {
         this.address = options.address ?? DME_DS2_ADDRESS;
         this.delay = options.delay ?? defaultDelay;
-        this.onTraffic = options.onTraffic;
+        this.cable = asCable(link);
+        this.dme = dmeAt(this.address);
+        this.link = new Link({
+            cable: watched(this.cable, options.onTraffic), baudRate: 9600, returnsOwnBytes: true, steps: STEPS, readTries: 1,
+            // Asked by Mate right before every send, its own markers included.
+            gate: (_, body) => {
+                if (READS.has(body[0]!)) return 'read';
+                try {
+                    this.guardWriteLock(body);
+                } catch (error) {
+                    return { refused: error instanceof Error ? error.message : String(error) };
+                }
+                return changesTheDme(body) ? 'write' : { refused: `command 0x${(body[0] ?? 0).toString(16)} is not one this tool sends` };
+            },
+        });
     }
 
     /**
@@ -224,6 +263,10 @@ export class Ds2Link {
     async transceive(data: Uint8Array, timeoutMs: number = TIMEOUTS.response): Promise<Ds2Response> {
         data = data.slice();
         this.guardWriteLock(data);
+        return this.alone(() => (changesTheDme(data) ? this.sendOnce(data, timeoutMs) : this.ask(data, timeoutMs, false)));
+    }
+
+    private async alone<T>(work: () => Promise<T>): Promise<T> {
         if (this.exchanging) {
             // Refused rather than queued. A caller that reaches here has a sequencing bug, and
             // queueing would hide it behind an intermittent one - the frames would come out in
@@ -233,68 +276,89 @@ export class Ds2Link {
         }
         this.exchanging = true;
         try {
-            return await this.exchange(data, timeoutMs);
+            return await work();
         } finally {
             this.exchanging = false;
         }
     }
 
-    private async exchange(data: Uint8Array, timeoutMs: number): Promise<Ds2Response> {
-        const frame = buildDs2Frame(this.address, data);
-        this.onTraffic?.('tx', frame.slice());
-        await this.transport.write(frame);
+    /**
+     * One request that changes nothing, asked once. With `marked`, a small read of another length goes out
+     * first while an earlier request may still be answered; what arrives before its answer is thrown away.
+     */
+    private async ask(data: Uint8Array, timeoutMs: number, marked: boolean): Promise<Ds2Response> {
+        const steps = this.unclear ? CLEARED : WHEN_WAITING;
+        this.unclear = false;
+        try {
+            return this.response(await this.link.read(marked ? this.dme.marked : this.dme.plain, data, { tries: 1, steps, answerMs: timeoutMs }));
+        } catch (error) {
+            this.heldBack = marked && error instanceof LinkError && error.outcome === 'not-sent';
+            return this.answerIn(error, data, timeoutMs);
+        }
+    }
 
-        // The K-line echoes our own bytes back. Consuming them is mandatory; checking them is
-        // cheap and turns a bus collision into a clear error instead of a corrupt response.
-        const echo = await this.readOrThrow(frame.length, TIMEOUTS.echo, 'echo');
-        if (!sameBytes(echo, frame)) {
+    /**
+     * One telegram that changes the DME, sent once. While an earlier answer may still come, small reads go
+     * out first: that answer would otherwise be read as the DME's word on this telegram. Only they are
+     * repeated, and each has a read's time, not this telegram's. The telegram has not left while that goes on.
+     */
+    private async sendOnce(data: Uint8Array, timeoutMs: number): Promise<Ds2Response> {
+        for (let attempt = 1; this.link.openRequests(this.dme.marked) > 0; attempt++) {
+            try {
+                await this.askMarker(data, TIMEOUTS.response);
+            } catch (error) {
+                const over = !(error instanceof Ds2LinkError) || error.kind === 'unplugged' || error.kind === 'refused-by-write-lock';
+                if (over || attempt === READ_RETRY_ATTEMPTS) throw error;
+                await this.delay(this.settleFor(attempt));
+                await this.resync();
+            }
+        }
+        try {
+            const permit = permitWrite(this.dme.marked, data, timeoutMs);
+            return this.response(await this.link.write(this.dme.marked, data, permit, { steps: AS_IT_IS, answerMs: timeoutMs }));
+        } catch (error) {
+            return this.answerIn(error, data, timeoutMs);
+        }
+    }
+
+    private response(body: Uint8Array): Ds2Response {
+        return parseDs2Frame(buildDs2Frame(this.address, body));
+    }
+
+    /** What the DME said after all, or the failure in this tool's words. */
+    private answerIn(error: unknown, data: Uint8Array, timeoutMs: number): Ds2Response {
+        if (!(error instanceof LinkError)) throw error;
+        // A refusal is an answer, and so is an intact one that does not fit: the caller says what is wrong.
+        if (error.code === 'declined') return this.response(error.reply!);
+        const received = error.received ?? new Uint8Array();
+        const came = error.code === 'broken-answer' ? DS2_FRAMING.examine(received, this.address) : null;
+        if (came?.kind === 'frame') return this.response(came.frame.body);
+
+        if (isUnplugged(this.cable)) throw new Ds2LinkError('unplugged', UNPLUGGED);
+        if (came?.kind === 'broken') throw new Ds2LinkError(came.reason.includes('checksum') ? 'checksum' : 'malformed', came.reason);
+        if (error.code === 'gate-closed' || error.code === 'no-permit') throw new Ds2LinkError('refused-by-write-lock', error.message);
+        if (error.returned === 'other' && error.outcome !== 'not-sent') {
             // Say WHICH of the two failures this is rather than leaving it to be guessed. A desync
             // is repaired by clearing the buffer; an electrical fault is not repaired by retrying
             // at all, and its operator needs to be under the dashboard rather than tapping retry.
             // The analysis rides along on the error so a caller can act on the verdict as data.
-            const a = classifyEchoMismatch(frame, echo);
-            const latched = this.transport.peekReadError?.() ?? null;
+            const frame = buildDs2Frame(this.address, data);
+            const a = classifyEchoMismatch(frame, received);
+            const latched = this.cable.fault;
             throw new EchoMismatchError(a,
-                `K-line echo does not match what was sent.\n  sent: ${toHex(frame)}\n  echo: ${toHex(echo)}`
+                `K-line echo does not match what was sent.\n  sent: ${toHex(frame)}\n  echo: ${toHex(received)}`
                 + `\n  ${a.verdict}`
                 + `\n  [lag +${a.lag}, ${a.flips1to0} bit(s) 1->0, ${a.flips0to1} bit(s) 0->1,`
                 + ` ${a.trailingZeroRun}-byte zero tail`
                 + `${latched ? `, latched ${latched.name}` : ''}]`);
         }
-
-        // The reply's length lives in its second byte, so read the header first and then exactly
-        // as much as it declares.
-        const header = await this.readOrThrow(2, timeoutMs, 'response header');
-        // The address comes first, and it is checked BEFORE the length byte is believed.
-        //
-        // Out of frame, a bogus length is not a harmless bad read: it makes the next line consume
-        // up to 253 further bytes, which swallows the response that was actually coming and leaves
-        // every exchange after it one frame behind. Checking the address costs one comparison and
-        // turns that cascade into a single clear error. (The guard that used to stand here tested
-        // `declared > 0xff` on a value read out of one byte, so it could never fire.)
-        if (header[0] !== this.address) {
-            throw new Ds2LinkError('malformed',
-                'response out of frame: expected address'
-                + ` 0x${this.address.toString(16).padStart(2, '0')}, got ${toHex(header)}`);
-        }
-        const declared = expectedDs2Length(header);
-        if (declared < 3) {
-            throw new Ds2LinkError('malformed',
-                `response declared a length of ${declared}, which cannot be a DS2 frame`);
-        }
-        const rest = await this.readOrThrow(declared - 2, timeoutMs, 'response body');
-
-        const full = new Uint8Array(declared);
-        full.set(header, 0);
-        full.set(rest, 2);
-        this.onTraffic?.('rx', full.slice());
-
-        const parsed = parseDs2Frame(full);
-        if (!parsed.ok) {
-            throw new Ds2LinkError(parsed.error?.includes('checksum') ? 'checksum' : 'malformed',
-                `${parsed.error}\n  frame: ${toHex(full)}`);
-        }
-        return parsed;
+        const [what, ms] = error.returned ? ['echo', Math.min(timeoutMs, TIMEOUTS.echo)]
+            : [error.code === 'cut-short' ? 'response body' : 'response header', timeoutMs];
+        // A disturbed line and a failed transfer are named. "Is the ignition on?" would send someone the wrong way.
+        const cause = error.code === 'line-disturbed' || error.code === 'lost' ? this.cable.fault ?? error : null;
+        throw new Ds2LinkError('timeout', `${what}: ` + (cause
+            ? `no usable reply (${cause.name === 'Error' || cause === error ? '' : `${cause.name}: `}${cause.message})`
+            : `no reply within ${ms} ms (ignition on? correct ECU address? interface in K-line mode?)`));
     }
 
     /**
@@ -303,12 +367,20 @@ export class Ds2Link {
      * A latched break or overrun has STOPPED the reader, and no amount of buffer clearing brings
      * it back; a plain stale tail only needs the buffer dropped, and tearing the reader down for
      * one would cost a settle period on every ordinary retry. The reference tuner makes exactly
-     * this choice in `resyncTransport`, and it is the piece this port had lost - `drain` was being
-     * asked to do both jobs and could only do one.
+     * this choice in `resyncTransport`.
+     *
+     * Dropping the tail is left to the exchange that follows, which reads what it drops: an answer that
+     * came too late to be taken closes its request there.
      */
     private async resync(): Promise<void> {
-        if (this.transport.hasReadError?.()) await this.transport.recoverRead?.();
-        else await this.transport.drain?.();
+        this.unclear = this.cable.fault === null;
+        if (this.unclear) return;
+        try {
+            await this.cable.resume(RESUME_MS);
+        } catch (error) {
+            // The chip no longer takes a request: the cable went without the browser having said so yet.
+            throw new Ds2LinkError('unplugged', error instanceof CableError || isUnplugged(this.cable) ? UNPLUGGED : String(error));
+        }
     }
 
     /**
@@ -319,7 +391,7 @@ export class Ds2Link {
      * worked - the retries were not giving the wire the one thing it needed, which is silence.
      */
     private settleFor(attempt: number): number {
-        const base = this.transport.hasReadError?.() ? BREAK_SETTLE_MS : RETRY_BACKOFF_MS;
+        const base = this.cable.fault ? BREAK_SETTLE_MS : RETRY_BACKOFF_MS;
         return base * attempt;
     }
 
@@ -328,66 +400,61 @@ export class Ds2Link {
      *
      * Only for reads and status requests. A write goes through `transceiveWrite`, which retries a
      * strictly narrower thing.
+     *
+     * `accept` is for a memory read, whose answer does not say which address it is for: it throws when an
+     * intact answer is not the one asked for, which is then asked for again. Only such a read is told from
+     * late answers by a marker, in front of every repeat too: a repeat can go out while the answer to the
+     * try before is still coming, and that answer would meet its echo.
      */
     async transceiveIdempotent(
         data: Uint8Array,
         timeoutMs: number = TIMEOUTS.response,
         attempts = READ_RETRY_ATTEMPTS,
-        read?: RepeatableRead,
+        accept?: (response: Ds2Response) => void,
     ): Promise<Ds2Response> {
         data = data.slice();
-        if (data[0] === Command.ProgramControl || data[0] === Command.Jump) {
+        if (changesTheDme(data)) {
             throw new Ds2LinkError('malformed', 'programming control must not use the read retry path');
         }
-        let lastError: unknown;
-        for (let attempt = 1; attempt <= attempts; attempt++) {
+        let asked = 0;
+        let unheard = 0;
+        for (let attempt = 1; ; attempt++) {
+            this.heldBack = false;
             try {
-                if (read && this.answerOwed) await this.settle(read, timeoutMs);
-                const response = await this.transceive(data, timeoutMs);
-                read?.accept(response);
+                if (accept && this.doubtful) await this.dispelDoubt(data, timeoutMs);
+                const response = await this.alone(() => this.ask(data, timeoutMs, accept !== undefined));
+                if (!accept) return response;
+                this.doubtful = true;
+                accept(response);
+                this.doubtful = false;
                 return response;
             } catch (error) {
-                if (error instanceof Ds2LinkError
-                    && (error.kind === 'refused-by-write-lock' || error.kind === 'concurrent-exchange')) throw error;
-                lastError = error;
-                this.answerOwed = true;
-                if (attempt === attempts) break;
+                if (error instanceof Ds2LinkError && (error.kind === 'refused-by-write-lock'
+                    || error.kind === 'concurrent-exchange' || error.kind === 'unplugged')) throw error;
+                // A try whose marker failed did not ask for the data. It counts against the tries only while
+                // nothing gets through: a DME that says nothing is given up on after as many as ever.
+                if (this.heldBack) unheard++;
+                else { asked++; unheard = 0; }
+                if (asked === attempts || unheard === attempts - 1) throw error;
                 // Delay FIRST, then resync. The other order clears the buffer while the DME's late
                 // response is still arriving, so those bytes land in the freshly emptied buffer and
-                // desync the very attempt the clear was meant to protect. This port had the two the
-                // wrong way round; the reference has delayed-then-resynced since the bug that
-                // taught it.
-                await this.delay(this.settleFor(attempt));
+                // desync the very attempt the clear was meant to protect.
+                await this.delay(this.settleFor(Math.min(attempt, attempts - 1)));
                 await this.resync();
             }
         }
-        throw lastError;
     }
 
-    /**
-     * Make sure no answer to an earlier request is still coming.
-     *
-     * Once a probe has its own answer, everything asked before it has been answered: the DME answers
-     * in order. Nothing is sent unless an exchange failed.
-     */
-    private async settle(read: RepeatableRead, timeoutMs: number): Promise<void> {
-        let lastError: unknown;
-        for (let round = 0; round < SETTLE_ROUNDS; round++) {
-            const probe = read.probe(this.probes++);
-            try {
-                if (probe.answers(await this.transceive(probe.data, timeoutMs))) {
-                    this.answerOwed = false;
-                    return;
-                }
-            } catch (error) {
-                // Bytes that do not fit are the late answer itself. Silence is a failure.
-                if (!(error instanceof Ds2LinkError) || error.kind === 'timeout') throw error;
-                lastError = error;
-            }
-            await this.delay(RETRY_BACKOFF_MS);
-            await this.resync();
-        }
-        throw lastError ?? new Ds2LinkError('malformed', 'the DME kept answering earlier requests');
+    private async dispelDoubt(next: Uint8Array, timeoutMs: number): Promise<void> {
+        await this.alone(() => this.askMarker(next, timeoutMs));
+        this.doubtful = false;
+    }
+
+    /** The marker as a question of its own. Its answer says that everything asked before it is over. */
+    private async askMarker(next: Uint8Array, timeoutMs: number): Promise<void> {
+        const marker = markerFor([next])!;
+        const response = await this.ask(marker, timeoutMs, true);
+        if (response.data?.length !== marker[5]! + 1) throw new Ds2LinkError('malformed', 'the DME kept answering earlier requests');
     }
 
     /** One WRITE attempt. Only the session can reconcile an ambiguous result by reading flash. */
@@ -403,6 +470,7 @@ export class Ds2Link {
 
     /** Settle before draining a late ACK, then let the caller read the affected flash twice. */
     async recoverAfterWriteFault(attempt: number): Promise<void> {
+        if (isUnplugged(this.cable)) throw new Ds2LinkError('unplugged', UNPLUGGED);
         if (this.exchanging) throw new Ds2LinkError('concurrent-exchange', 'cannot resync an active exchange');
         await this.delay(this.settleFor(attempt));
         if (this.exchanging) throw new Ds2LinkError('concurrent-exchange', 'cannot resync an active exchange');
@@ -416,7 +484,7 @@ export class Ds2Link {
      * byte sequence obtained some other way - a literal, a log, a test fixture, a simulation that
      * built it legitimately - still cannot reach a car.
      *
-     * The decision reads `this.transport.simulated`, which only a transport with no ECU behind it
+     * The decision reads `this.cable.simulated`, which only a transport with no ECU behind it
      * sets. That is deliberate and it is the whole design: practice mode needs to send these
      * telegrams, and the way it is allowed to is by there being nothing on the other end - not by
      * anyone up the stack passing a flag.
@@ -469,33 +537,42 @@ export class Ds2Link {
         try {
             assertHardwareWriteUnlocked(
                 `command 0x${(command ?? 0).toString(16)} (${tier})`,
-                this.transport.simulated === true, tier);
+                this.cable.simulated === true, tier);
         } catch (error) {
             throw new Ds2LinkError('refused-by-write-lock',
                 error instanceof Error ? error.message : String(error));
         }
         if (!valid) throw new Ds2LinkError('malformed', 'invalid or out-of-window programming telegram');
     }
-
-    private async readOrThrow(count: number, timeoutMs: number, what: string): Promise<Uint8Array> {
-        try {
-            const bytes = await this.transport.read(count, timeoutMs);
-            if (bytes.length !== count) {
-                throw new Ds2LinkError('timeout',
-                    `${what}: got ${bytes.length} of ${count} bytes before the link went quiet`);
-            }
-            return bytes;
-        } catch (error) {
-            if (error instanceof Ds2LinkError) throw error;
-            throw new Ds2LinkError('timeout',
-                `${what}: no reply within ${timeoutMs} ms`
-                + ' (ignition on? correct ECU address? interface in K-line mode?)');
-        }
-    }
 }
 
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    return true;
+/**
+ * The cable as Mate's link sees it. The echo of our own request comes straight back, so it has its own time,
+ * and not the minute an erase has: without this a request that never reached the line is noticed that late.
+ */
+function watched(cable: DmeCable, onTraffic: Ds2LinkOptions['onTraffic']): CablePort {
+    let echo = false;
+    let head: Uint8Array | null = null;
+    return new Proxy<CablePort>(cable, {
+        get(target, name) {
+            if (name === 'send') return async (bytes: Uint8Array): Promise<void> => {
+                echo = true;
+                head = null;
+                onTraffic?.('tx', bytes.slice());
+                await target.send(bytes);
+            };
+            if (name === 'take') return async (count: number, timeoutMs: number): Promise<Uint8Array> => {
+                const isEcho = echo;
+                echo = false;
+                const start = head;
+                head = null;
+                const bytes = await target.take(count, isEcho ? Math.min(timeoutMs, TIMEOUTS.echo) : timeoutMs);
+                if (!isEcho && start) onTraffic?.('rx', Uint8Array.of(...start, ...bytes));
+                else if (!isEcho) head = bytes.slice();
+                return bytes;
+            };
+            const value: unknown = Reflect.get(target, name, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
 }

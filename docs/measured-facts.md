@@ -55,7 +55,7 @@ npm run gen:region-table   # 実イメージから region_table を再生成
 | **プローブローダ** | ✅ `tools/loader/probe.s` — SA0 に触れず、自分のマジックを消し、置換と同じだけローダにとどまって記録を残す。どのブートローダより先に、両方の CPU で走らせる (2026-12-28) |
 | **置換ローダ** | ✅ `tools/loader/replace.s` — **実車の標準 M3 ダンプ → 純正 CSL SA0 をバイト一致で達成** (エミュレータ上) |
 | **較正の書き戻し (変換を途中でやめたとき)** | ✅ `calibrationRestore.ts` — 模擬 DME と、純正のブートローダを走らせたエミュレータで通過。実機未検証 (2026-12-28) |
-| **DS2 トランスポート** | ✅ `transport.ts` — K-line エコーの消費と照合、長さバイト駆動の受信、読み出しのみ再試行 |
+| **DS2 トランスポート** | ✅ `transport.ts` — 一往復は `packages/mate` のリンクが運び、読み出しのみ再試行、書き込みの門 |
 | **セッション層** | ✅ `session.ts` — ログイン・IDENT・encoding checksum・**2 パスのフルバックアップ** |
 | **DME シミュレータ** | ✅ `mockDme.ts` — 実イメージを積み、エコー・ニブル写像・検閲窓・アクセス制御を再現 |
 | UI | 未着手 |
@@ -332,13 +332,15 @@ packages/dme-flash/src/
     probeLoader.test.ts      プローブローダの完走と、注入した危険での失敗
     replaceLoader.test.ts    標準 M3 → 純正 CSL の置換を端から端まで
   index.ts                   パッケージ入口 (層構成のドキュメントを兼ねる)
-  transport.ts               DS2 リンク: エコー処理・タイムアウト・再試行・書込ロックの第 2 の門
+  transport.ts               DS2 リンク: タイムアウト・再試行・書込ロックの第 2 の門 (一往復は packages/mate)
+  dmePeer.ts                 DME のことを Mate に渡す所: 枠・答えの見分け方・目印の読み取り
   session.ts                 読み出し専用セッション。2 パスのフルバックアップ
   mockDme.ts                 DME シミュレータ (書込は実装しない — 未検証を検証済みに見せないため)
   fastEntry.ts               FAST ENTRY の保全計画・拒否条件・見積り (docs/fast-entry.md)
   practiceEcu.ts             PRACTICE の合成 ECU・トランスポート・ペース制御
-  webUsbFtdiTransport.ts     WebUSB FTDI 束縛 (Android。ボーレートを開いたまま変更できる)
+  dmeCable.ts                ケーブル (Mate の WebUSB。Android。ボーレートを開いたまま変更できる)
   *.test.ts                  360 tests — 実ファイル/実イメージ/BMW SGBD の実バイト列で固定
+packages/mate/               TSUNAGI///Mate の写し: ケーブルと、一往復ずつ運ぶリンク。ここで直さない
 packages/web/                Android 専用 (WebUSB) のフラッシュ UI。TSUNAGI ///M デザイン言語
   App.tsx                    7 ステップの導線。ハブ 1 個・書込経路 1 本
   steps.tsx                  各ステップの問いと選択肢

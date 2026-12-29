@@ -37,6 +37,11 @@ DS2 で書ける SA3 にローダを仕込み、マジック値と電源再投�
 - **karter16 の MSS54 DS2 Tool から移植したコードは `packages/dme-flash/src/ported/ds2-tool/` に置く**（MIT の対象外）。
   足すときもここに入れ、その README の表に載せる。切り離せないファイルは二つ目の表に載せる。
   `npm run verify:ported`（`npm test` の中）が見る。
+- **`packages/mate/` は mushitaro/mate-tsunagi の写し。ここで直さない。** 直すのは元のリポジトリで、
+  `node scripts/verify-mate-sync.mjs --update <clone>` で写し直す。`npm run verify:mate`（`npm test` の中）が照合する。
+  DME のこと（枠、答えの見分け方、目印）は `packages/dme-flash/src/dmePeer.ts` が外から渡し、karter16 由来の部分は Mate に入れない。
+- **消去・書き込み・Finish は一度だけ送る。** 前の要求の答えがまだ来うる間は、送る前に目印の読み取りを挟む
+  （`Ds2Link` の `sendOnce`）。繰り返すのは目印だけ。
 - `tools/icons/make_icons.mjs` が作るのは**アプリの中のマーク**。OS に渡すランチャー
   アイコンは `M ICON` ライブラリから選ぶ（`tsunagi-m-release`）。
 - 根の `tsconfig.json` はこの系で最も厳しい（`noUncheckedIndexedAccess`）。緩めない。

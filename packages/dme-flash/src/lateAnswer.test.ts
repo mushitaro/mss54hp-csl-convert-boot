@@ -2,9 +2,9 @@
  * An answer that comes late, against a DME that answers every request in the order it came.
  *
  * A memory answer carries no address. Once a request has been given up on, its answer fits the next
- * request of the same length, and nothing in the bytes says otherwise. Time here is counted.
+ * request of the same length, and nothing in the bytes says otherwise. The clock is a counted one.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildDs2Frame, DME_DS2_ADDRESS } from './ported/ds2-tool/ds2';
 import { Ds2Session } from './session';
 import type { ByteTransport } from './transport';
@@ -14,9 +14,22 @@ const BYTE_MS = 11_000 / 9600;
 const content = (address: number, count: number): number[] =>
     Array.from({ length: count }, (_, i) => ((address + i) * 31 + ((address + i) >> 8)) & 0xff);
 
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+const until = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Lets the counted time pass until the work is done. */
+async function timed<T>(work: Promise<T>): Promise<T> {
+    let over = false;
+    const end = work.finally(() => { over = true; });
+    end.catch(() => {});
+    while (!over) await vi.advanceTimersToNextTimerAsync();
+    return end;
+}
+
 /** `change` alters the answer to the n-th request: how long the DME thinks, or what it says. */
 function inOrderDme(change: (n: number) => { thinksMs?: number; status?: number; cut?: number } | undefined) {
-    let now = 0;
     let free = 0;
     let coming: { at: number; byte: number }[] = [];
     const sent: number[] = [];
@@ -29,7 +42,7 @@ function inOrderDme(change: (n: number) => { thinksMs?: number; status?: number;
         async write(bytes) {
             const c = change(sent.length + 1) ?? {};
             sent.push(bytes[7]!);
-            const heard = put(now, bytes);
+            const heard = put(performance.now(), bytes);
             const address = (bytes[4]! << 16) | (bytes[5]! << 8) | bytes[6]!;
             const data = c.status === undefined ? [0xa0, ...content(address, bytes[7]! - (c.cut ?? 0))] : [c.status];
             free = put(Math.max(heard, free) + (c.thinksMs ?? THINKS_MS),
@@ -37,20 +50,18 @@ function inOrderDme(change: (n: number) => { thinksMs?: number; status?: number;
         },
         async read(count, timeoutMs) {
             const last = coming[count - 1];
-            if (!last || last.at > now + timeoutMs) {
-                now += timeoutMs;
-                throw new Error('timed out');
-            }
-            now = Math.max(now, last.at);
+            const wait = last ? last.at - performance.now() : Infinity;
+            await until(Math.min(Math.max(wait, 0), timeoutMs));
+            if (wait > timeoutMs) throw new Error('timed out');
             return Uint8Array.from(coming.splice(0, count).map((c) => c.byte));
         },
-        async drain() { coming = coming.filter((c) => c.at > now); },
+        async drain() { coming = coming.filter((c) => c.at > performance.now()); },
     };
-    const session = new Ds2Session(transport, { delay: async (ms) => { now += ms; } });
+    const session = new Ds2Session(transport);
     const read = async (from: number): Promise<void> => {
         for (let i = 0; i < 6; i++) {
             const address = from + i * 122;
-            expect([...await session.readChunk(0, address, 122)]).toEqual(content(address, 122));
+            expect([...await timed(session.readChunk(0, address, 122))]).toEqual(content(address, 122));
         }
     };
     return { read, sent };

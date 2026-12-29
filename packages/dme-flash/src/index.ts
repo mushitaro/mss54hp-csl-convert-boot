@@ -7,7 +7,7 @@
  *   pure knowledge      regionMap, imageLayout, paband, calibrationImage, bootloaderImage
  *   pure construction   variant, blLoader, flashSequence, blReplace, telegrams, seedKey, ds2
  *   execution           transport, session          (injectable; a mock DME stands in for a car)
- *   hardware            webUsbFtdiTransport         (driven in tests by fakeUsbDevice)
+ *   hardware            dmeCable                    (Mate's USB cable, driven in tests by fakeUsbDevice)
  *
  * ## The write lock
  *
@@ -61,7 +61,7 @@ export * from './transport';
 export * from './session';
 export * from './mockDme';
 export * from './practiceEcu';
-export * from './webUsbFtdiTransport';
+export * from './dmeCable';
 
 // --- the lock -------------------------------------------------------------------------------
 export * from './writeLock';

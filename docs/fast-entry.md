@@ -134,10 +134,10 @@ DME にプログラムを書き直すときである。
 
 Web Serial には in-place のボーレート変更が無く、切替のたびに他の DS2 ツールが決して起こさない
 ポート遷移が入る。**しかも切替を打つのはプログラミングセッション中 = 何かが消えている最中**である。
-`webUsbFtdiTransport.ts` はベンダ制御転送 1 発で済むので、この外乱が構造的に消える。
+WebUSB のケーブル（`packages/mate` の `webUsbFtdiCable.ts`）はベンダ制御転送 1 発で済むので、この外乱が構造的に消える。
 
-分周値は 3 つだけを監査済み定数として持ち、**モジュール読み込み時に再計算して照合する**
-(`assertDivisorTable`)。125000 は `24 MHz / 192` でちょうど割り切れ、baud 誤差ゼロ。
+分周値は Mate が計算する。3 つの速度の値は `dmeCable.test.ts` が固定の数で照合する。
+125000 は `24 MHz / 192` でちょうど割り切れ、baud 誤差ゼロ。
 
 ## 5. 実装状況
 
@@ -145,7 +145,7 @@ Web Serial には in-place のボーレート変更が無く、切替のたび�
 |---|---|
 | `fastEntry.ts` — 保全計画・拒否条件・チャンク分割・見積り | **完成・40 tests** |
 | `session.ts` — `enterFastRead()` の 3 フェーズ実行 | **完成。書込ロックで停止** |
-| `webUsbFtdiTransport.ts` — Android バックエンド | **完成** |
+| `dmeCable.ts` — Android のケーブル（中身は Mate の写し） | **完成** |
 | 実機での実行 | 未 (ロック解除が前提) |
 
 `enterFastRead()` は**最初の 1 バイトが線に出る前に** `assertWriteUnlocked` で止まる。

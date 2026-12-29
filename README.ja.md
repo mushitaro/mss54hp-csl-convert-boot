@@ -4,7 +4,7 @@
 [English](README.md) | 日本語
 <!-- END:readme-switch -->
 
-<!-- readme: reviewed 0.1.0, english 726fb72ac976 -->
+<!-- readme: reviewed 0.1.0, english 3e077ed61276 -->
 
 BMW E46 M3 の DME（MSS54HP）を OBD から丸ごと読み出してバックアップします。標準の DME を、ベンチの書き込み器を使わず OBD だけで CSL 相当（プログラム `0401`）に変換することを目指しています。この版では、実機への書き込みは施錠しています。TSUNAGI///M の MIGRATION のツールです。
 
@@ -59,6 +59,7 @@ MOROMI を仕込んだ方は、サインインすると、加えて：
 ## 仕組み
 
 - `packages/dme-flash`：DS2 のリンク、region table、バックアップ、書き込む内容の組み立て、ブートローダの置換、較正の書き戻し、書き込みのロック、そして BMW 自身のスタブが走る CPU32 ＋ Am29F400BB のエミュレータ。
+- `packages/mate`：TSUNAGI///Mate の写し。TSUNAGI のアプリに共通のケーブルとリンク。ここでは直しません。
 - `packages/web`：ウィザード一枚（Vite + React）。`App.tsx` はハブを状態から導き、書き込みの経路は一つ。文言は二言語とも `copy.ts`、家族共通の文は `acwCopy.ts`。
 - `packages/web/src/ownerApi.ts`：API への唯一の経路。`functions/`：ゲート（tsunagi-m3 の正本のバイト単位の写し）、持ち主にだけ出すファイル、API。問い合わせは全部、持ち主で絞ります。
 - `tools/loader`：プローブと置換のローダ（アセンブリ）。`tools/analysis`：逆アセンブルと独立の検査。
@@ -74,6 +75,7 @@ npm run dev                # 画面だけ。ゲートと API は無い
 npm test
 npm run typecheck          # アプリ、道具、functions/
 npm run lint
+npm run test:ui            # ビルドしたアプリを、模擬の DME につないでボタンで通す
 npm run gate:verify        # ゲートが正本と同じか
 npm run check:public       # 入れてはいけないものが git に無いか
 npm run build              # ACW 版は M_VARIANT=preview を付ける

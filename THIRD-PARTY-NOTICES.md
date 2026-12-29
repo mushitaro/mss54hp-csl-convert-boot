@@ -25,6 +25,9 @@ and cannot relicense, anything in §2.
 
 Exact versions are in `package.json` and `package-lock.json`.
 
+`packages/mate` is a copy of TSUNAGI///Mate, the cable and the link of the TSUNAGI apps (MIT, with its own
+`LICENSE` and `PROVENANCE.md`). `packages/mate.vendor.json` names the version.
+
 ### 1.2 Build and test only (not shipped)
 
 vite, @vitejs/plugin-react, tailwindcss, @tailwindcss/vite, vitest, eslint,

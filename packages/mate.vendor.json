@@ -1,0 +1,29 @@
+{
+  "//": "Written by scripts/verify-mate-sync.mjs --update. Change the other repository, not the copy.",
+  "repository": "https://github.com/mushitaro/mate-tsunagi",
+  "commit": "b8bcf99700ed18c9ddf59c70075b2e3cff27e4a5",
+  "files": {
+    "LICENSE": "5581ed4fbc7fefd4a7e1e2f302405c217a6d6d5c445592daa9e797561272baa4",
+    "PROVENANCE.md": "2c8fc6f7cb314ed2af56d6c79f39bbadccff060985242cbe23e63f1f9c6aa3f8",
+    "browserSerial.ts": "41268bba45ee9b1aee44771739581515fe34f2f69d5dc69256524cedd64166bb",
+    "browserUsb.ts": "9ce9fbae53bf3358652681de4cb47c5d845da42c9e124297402a2c3a6b0618df",
+    "chooseCable.ts": "df8f5e6fa2a2bd028d316c3bcdf4bf6cd16d7cfa34d125a82c6e5e91fd9be177",
+    "exchange.ts": "0f7762b5fd4868a76a7caac62e1a8dfb8e72f19e2c3803ce5c406ae59d0f794d",
+    "exchangeTimes.ts": "e9319a5d7baa9e3843352cde5e8d3172c5c5e20fb0ceab398d49f28b7ac63371",
+    "ftdiChip.ts": "40a4ed1743fa6fcece4854105b7d161b87a56051c4176127692fdbb3727b7024",
+    "gate.ts": "129dce0313ad012a9faf2ed8735b8122a07d51aaa83f5dec88e7bfcc6236c218",
+    "inbox.ts": "a98af15e4c40388ec187c3a8b0d6b20dfa243a860089088fa5b4b63a031df342",
+    "index.ts": "2b81e34b9bea12b983150e1763debd8ffc2a9f67c981e0ea837ea7a344c53573",
+    "link.ts": "c275bfdf9e6a96a9596aaf4bb72f366327dff56cc4b3f237ab8d720d4ed4f5b7",
+    "linkError.ts": "d04d0fc521ccc7a31878c55a9bd0a1b43a1a36c0fc6805b6807716089ac84ca1",
+    "meter.ts": "25d787a92a7c823557097b4baa9d6e3dc2075bdff3a32c859f701114eaa50c3b",
+    "peer.ts": "6c77e6bd7a0e360b4e7835a2c9cf90db7a3b1b45361700245fb3dda22c605543",
+    "port.ts": "4efc68418b27e4e7bd22a599ece2b61b46d8897bb3866bebc0edbe85e4991469",
+    "rota.ts": "1225bd1935bbe964264e6d3f6db77b0f21acf2c37b7ab1597e5d90e0aec32cb4",
+    "rounds.ts": "0d1ab3562dafcd957e8ae37050a3d97b076170d5a29d1e96fb60574a27254f1f",
+    "survey.ts": "77a71a316c6f66a5f53ec3fae686233da329e01004410d17c8194827391d0057",
+    "webSerialCable.ts": "b3c6c0caf7b38b69892f25bed02fd141b7980059811d6c12c2addd766a5159c6",
+    "webUsbFtdiCable.ts": "8798ce4a4556fa6e855166c81a80a7a138c8c7a4464cf609b23ec2883b079593",
+    "writeRun.ts": "b76064d938ea114f2ab6e39b59683bc0c176767a3514b4f6711d6de78c50b422"
+  }
+}

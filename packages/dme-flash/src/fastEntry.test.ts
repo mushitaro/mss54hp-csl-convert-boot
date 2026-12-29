@@ -16,7 +16,6 @@ import {
 } from './fastEntry';
 import { SERVICE_BLOCK_DS2, ServiceBlock, FAST_ENTRY_PREP_MARKER } from './ported/ds2-tool/serviceBlock';
 import { HARDWARE_WRITE_ENABLED, WriteLockedError } from './writeLock';
-import { assertDivisorTable } from './webUsbFtdiTransport';
 import { eraseNibbleAllowed, ERASE_ALLOWED_NIBBLES } from './telegrams';
 import { isProtectedImageOffset } from './imageLayout';
 
@@ -421,11 +420,7 @@ describe('splitting a span into telegrams', () => {
     });
 });
 
-describe('the FTDI divisor table', () => {
-    it('recomputes to the audited constants, at module load and again here', () => {
-        expect(() => assertDivisorTable()).not.toThrow();
-    });
-
+describe('the fast rate', () => {
     it('encodes 125000 exactly, which is the rate all of this exists to reach', () => {
         // A fractional-divisor error here is a garbled write to an ECU, not a slow link.
         expect(24_000_000 / FAST_READ_BAUD).toBe(192);

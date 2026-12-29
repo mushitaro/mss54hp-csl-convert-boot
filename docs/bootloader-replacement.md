@@ -713,10 +713,10 @@ PC試験の成功だけで解錠はしていない。現行の検証結果と実
 
 | ファイル | 役割 |
 |---|---|
-| `transport.ts` | DS2 リンク。**K-line エコーの消費と照合**、長さバイト駆動の受信、読み出しのみ再試行 |
+| `transport.ts` | DS2 リンク。一往復は `packages/mate`（TSUNAGI///Mate の写し）が運ぶ。読み出しのみ再試行 |
 | `session.ts` | ログイン (cmd `0x90` seed/key)・IDENT・encoding checksum・**2 パスのフルバックアップ** |
 | `mockDme.ts` | DME シミュレータ。実イメージを積み、エコー・ニブル写像・検閲窓 (`0x4000`–`0x4017`)・アクセス制御を再現 |
-| `webSerialTransport.ts` | Web Serial 束縛。唯一テスト不能な層なので意図的に薄い |
+| `dmeCable.ts` | ケーブル。Mate の WebUSB に、この DME の線の設定を渡す |
 
 `session.test.ts` (17 tests) が、実車ダンプを積んだシミュレータ相手に
 **ログイン → SA0 読み出し → 1 MiB を 2 パスで取得 → 照合**まで通している。

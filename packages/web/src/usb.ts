@@ -1,12 +1,9 @@
 /**
- * The only file that touches `navigator.usb`.
- *
- * `WebUsbFtdiTransport` deliberately takes a device rather than reaching for the global, so this is
- * where the browser API lives and where a chooser cancellation is told apart from a failure. The
+ * The only place that opens a cable, and where a chooser cancellation is told apart from a failure. The
  * distinction matters: dismissing the picker is somebody changing their mind, and rendering it as a
  * red error line on a tool that flashes ECUs teaches people to ignore red error lines.
  */
-import { WebUsbFtdiTransport, FTDI_VENDOR_ID, type UsbDeviceLike } from 'dme-flash';
+import { UsbDmeCable } from 'dme-flash';
 import { linkBlock } from './platform';
 
 export class UsbCancelled extends Error {
@@ -31,61 +28,30 @@ export class LinkNotSupported extends Error {
     }
 }
 
-export interface OpenLink {
-    readonly transport: WebUsbFtdiTransport;
-    readonly close: () => Promise<void>;
-}
-
 /**
  * Pick a cable and open it at 9600.
  *
- * A device this origin has already been granted is preferred over showing the chooser again -
- * WebUSB permissions persist, and a returning user should not have to find the same cable twice.
- * That lookup has to happen before `requestDevice`, while the transient user activation from the
- * tap is still alive.
+ * A cable this origin has already been granted is taken without showing the chooser again: WebUSB
+ * permissions persist, and a returning user should not have to find the same cable twice.
  */
-export async function openFtdiLink(): Promise<OpenLink> {
+export async function openFtdiLink(): Promise<UsbDmeCable> {
     // Before anything else. On Windows this path only works once the cable has been rebound away
     // from ftdibus.sys, which removes the COM port and breaks INPA / Tool32 / ISTA - so the useful
     // moment to refuse is before a chooser appears and invites someone to go and do that.
     const blocked = linkBlock();
     if (blocked) throw new LinkNotSupported(blocked);
-    const usb = navigator.usb;
-
-    const granted = (await usb.getDevices()).filter((d) => d.vendorId === FTDI_VENDOR_ID);
-    let device: USBDevice;
-    if (granted[0]) {
-        device = granted[0];
-    } else {
-        try {
-            device = await usb.requestDevice({ filters: [{ vendorId: FTDI_VENDOR_ID }] });
-        } catch (error) {
+    const { usb } = navigator;
+    const cable = new UsbDmeCable({
+        getDevices: () => usb.getDevices(),
+        requestDevice: (options) => usb.requestDevice(options).catch((error: unknown) => {
             // NotFoundError is what a dismissed chooser rejects with. Anything else is real.
-            if (error instanceof Error && error.name === 'NotFoundError') throw new UsbCancelled();
-            throw error;
-        }
-    }
-
-    const transport = new WebUsbFtdiTransport(device as unknown as UsbDeviceLike);
-    const onDisconnect = (event: USBConnectionEvent): void => {
-        if (event.device === device) transport.markDeviceGone();
-    };
-    usb.addEventListener('disconnect', onDisconnect);
-
-    try {
-        await transport.open();
-    } catch (error) {
-        usb.removeEventListener('disconnect', onDisconnect);
-        throw error;
-    }
-
-    return {
-        transport,
-        close: async () => {
-            usb.removeEventListener('disconnect', onDisconnect);
-            await transport.close();
-        },
-    };
+            throw error instanceof Error && error.name === 'NotFoundError' ? new UsbCancelled() : error;
+        }),
+        addEventListener: (type, listener) => usb.addEventListener(type, listener),
+        removeEventListener: (type, listener) => usb.removeEventListener(type, listener),
+    });
+    await cable.connect();
+    return cable;
 }
 
 /** Offer a captured image as a file. The only thing this app ever writes to the phone. */
