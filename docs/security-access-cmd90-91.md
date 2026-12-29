@@ -16,7 +16,7 @@
 > **本当のログインは cmd `0x90` の seed/key**:
 > 要求 `12 08 90 42 4D 57 <level>` ("BMW" + レベル) → DME が 46 バイトの seed を返す →
 > `key[i] = seed[(level+i) % seed[1]] + seed[18+i] + seed[41+i]` (4 バイト) を `0x90` で送り返す。
-> 実装は `packages/dme-flash/src/seedKey.ts`、出典は `Mss54SeedKeyCalculator.cs` (実車実証済み)。
+> 実装は `packages/dme-flash/src/ported/ds2-tool/seedKey.ts`、出典は `Mss54SeedKeyCalculator.cs` (実車実証済み)。
 >
 > なお cmd `0x90` は `0xFFD003` bit2 も立てる (`0x1792`)。これは seg `0x05`/`0x0C` の
 > 線形読み出しが要求するビットで、`fullSpaceRead.ts` が使う。

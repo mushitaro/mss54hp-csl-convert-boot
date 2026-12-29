@@ -18,9 +18,9 @@ import {
     REGION_TABLE, REGION_TABLE_BASE, REGION_TABLE_STRIDE, REGION_TABLE_MAX_ENTRIES,
     FIRMWARE_BLOCK_CAP,
 } from './regionTable.generated';
+import { Segment } from './ported/ds2-tool/programming';
 import {
-    Segment, WRITE_CHUNK_MAX, resolveFlashAddress, isAddressAccepted, windowsForSegment,
-    RESPONSE_ADDRESS_REJECTED,
+    WRITE_CHUNK_MAX, resolveFlashAddress, isAddressAccepted, windowsForSegment, RESPONSE_ADDRESS_REJECTED,
 } from './regionMap';
 
 const BIN = process.env.CSL_0401_BIN

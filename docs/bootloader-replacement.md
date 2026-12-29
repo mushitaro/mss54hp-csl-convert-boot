@@ -694,9 +694,9 @@ Am29F400B のデータシート値から:
 
 | ファイル | 役割 |
 |---|---|
-| `ds2.ts` | DS2 フレーミング。実車実証済み 2 実装から移植 |
+| `ported/ds2-tool/ds2.ts` | DS2 フレーミング。karter16 の MSS54 DS2 Tool から移植 |
 | `telegrams.ts` | 各コマンドのバイト列 + **ニブル二重ガード** |
-| `seedKey.ts` | cmd `0x90` seed/key |
+| `ported/ds2-tool/seedKey.ts` | cmd `0x90` seed/key |
 | `fullSpaceRead.ts` | seg `0x05`/`0x0C` で SA0/SA1/SA2 を含む全 512 KiB を読む |
 | `bootloaderImage.ts` | SA0 抽出・CRC・M3↔CSL パッチ・**素性照合** |
 | `blLoader.ts` | staged 較正セクタの組立。マジック最後尾を assert。プローブの記録の数え方、ホストの待ち時間 |

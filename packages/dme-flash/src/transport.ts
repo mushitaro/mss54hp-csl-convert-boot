@@ -17,13 +17,13 @@
  * car without either side knowing the difference.
  */
 import {
-    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, expectedDs2Length, toHex,
-    classifyEchoMismatch,
-    type Ds2Response, type EchoMismatchAnalysis,
-} from './ds2';
+    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, expectedDs2Length, toHex, type Ds2Response,
+} from './ported/ds2-tool/ds2';
+import { classifyEchoMismatch, type EchoMismatchAnalysis } from './echoMismatch';
 import { assertHardwareWriteUnlocked, tierForAddress, type WriteTier } from './writeLock';
 import { Command, writeNibbleAllowed, eraseNibbleAllowed } from './telegrams';
-import { Segment, resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
 
 /** Bytes in, bytes out. Implemented by Web Serial, by a mock, or by anything else. */
 export interface ByteTransport {

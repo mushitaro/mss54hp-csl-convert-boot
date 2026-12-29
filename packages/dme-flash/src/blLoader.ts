@@ -52,7 +52,7 @@
  */
 import { assertWriteUnlocked } from './writeLock';
 import { SA0_LENGTH, verifyBootloaderCrc } from './bootloaderImage';
-import { CALIBRATION_PAIR_LENGTH } from './calibrationImage';
+import { CALIBRATION_PAIR_LENGTH } from './ported/ds2-tool/calibrationChecksum';
 import type { Processor } from './imageLayout';
 import { crc16Arc } from './paband';
 

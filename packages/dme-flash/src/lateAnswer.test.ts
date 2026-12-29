@@ -5,7 +5,7 @@
  * request of the same length, and nothing in the bytes says otherwise. Time here is counted.
  */
 import { describe, expect, it } from 'vitest';
-import { buildDs2Frame, DME_DS2_ADDRESS } from './ds2';
+import { buildDs2Frame, DME_DS2_ADDRESS } from './ported/ds2-tool/ds2';
 import { Ds2Session } from './session';
 import type { ByteTransport } from './transport';
 

@@ -34,6 +34,9 @@ DS2 で書ける SA3 にローダを仕込み、マジック値と電源再投�
 
 - **実車に送るものを増やさない。**ブートローダ書き換えは戻せない。経路を足すときは
   `packages/dme-flash` のテストとエミュレータで先に通す。
+- **karter16 の MSS54 DS2 Tool から移植したコードは `packages/dme-flash/src/ported/ds2-tool/` に置く**（MIT の対象外）。
+  足すときもここに入れ、その README の表に載せる。切り離せないファイルは二つ目の表に載せる。
+  `npm run verify:ported`（`npm test` の中）が見る。
 - `tools/icons/make_icons.mjs` が作るのは**アプリの中のマーク**。OS に渡すランチャー
   アイコンは `M ICON` ライブラリから選ぶ（`tsunagi-m-release`）。
 - 根の `tsconfig.json` はこの系で最も厳しい（`noUncheckedIndexedAccess`）。緩めない。

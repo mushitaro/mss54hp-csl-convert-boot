@@ -21,9 +21,9 @@ import { Ds2Session, SessionError } from './session';
 import { practiceEcuImage, practiceProgrammingTransport, PracticeDme } from './practiceEcu';
 import { withSimulatedEcu } from './writeLock';
 import { buildPreservationPlan, FREE_IDENTIFIERS, extractServiceBlock } from './fastEntry';
-import { Segment } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
 import { FULL_IMAGE_LENGTH } from './imageLayout';
-import { parseDs2Frame, buildDs2Frame, DME_DS2_ADDRESS } from './ds2';
+import { parseDs2Frame, buildDs2Frame, DME_DS2_ADDRESS } from './ported/ds2-tool/ds2';
 import type { ByteTransport } from './transport';
 import type { VerifiedBackup } from './fastEntry';
 

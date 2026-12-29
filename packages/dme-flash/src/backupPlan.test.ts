@@ -12,7 +12,7 @@ import {
     planFullBackup, runBackup, READ_CHUNK_MAX, type ChunkReader,
 } from './backupPlan';
 import { IMAGE_WINDOWS, ds2ToImageOffset, FULL_IMAGE_LENGTH, isProtectedImageOffset } from './imageLayout';
-import { Segment } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
 
 const IMAGE = process.env.CSL_0401_BIN
     ?? String.raw`C:\Users\kazuh\CSL_0401_Binary_Disassembly_Notes\Full 211323000401PD31_TERRA.bin`;

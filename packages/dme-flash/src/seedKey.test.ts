@@ -7,10 +7,10 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-    DEFAULT_ACCESS_LEVEL, LOGIN_COMMAND, SEED_RESPONSE_LENGTH,
-    buildSeedRequestPayload, buildKeyPayload, calculateKey, keyBytes,
-} from './seedKey';
-import { buildDs2Frame, DME_DS2_ADDRESS, toHex } from './ds2';
+    DEFAULT_ACCESS_LEVEL, LOGIN_COMMAND, SEED_RESPONSE_LENGTH, buildSeedRequestPayload, buildKeyPayload,
+    calculateKey, keyBytes,
+} from './ported/ds2-tool/seedKey';
+import { buildDs2Frame, DME_DS2_ADDRESS, toHex } from './ported/ds2-tool/ds2';
 
 /** A seed frame of the right shape: 46 bytes, length byte 46, deterministic contents. */
 function seedFrame(fill: (i: number) => number): Uint8Array {

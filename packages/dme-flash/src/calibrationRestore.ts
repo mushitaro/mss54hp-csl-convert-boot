@@ -84,16 +84,17 @@ import {
 import { compareReads } from './fullSpaceRead';
 import {
     analyseChecksums, CALIBRATION_PAIR_LENGTH, CALIBRATION_HALF_LENGTH, HALF_BASE, type HalfChecksum,
-} from './calibrationImage';
+} from './ported/ds2-tool/calibrationChecksum';
 import { FORBIDDEN_FIRST_BYTE, MAGIC_OFFSET, STAGED_SECTOR_LENGTH, sectorIsArmed } from './blLoader';
 import { LoaderStillArmedError } from './blExecute';
-import { FREE_IDENTIFIERS, ServiceBlock, serviceBlockMatches, toDs2Address } from './fastEntry';
+import { FREE_IDENTIFIERS, serviceBlockMatches, toDs2Address } from './fastEntry';
+import { ServiceBlock } from './ported/ds2-tool/serviceBlock';
 import { inspectProgrammingCounter } from './programmingState';
 import { READ_CHUNK_MAX } from './backupPlan';
-import { Segment } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
 import { assertWriteUnlocked, WriteLockedError, HardwareWriteLockedError } from './writeLock';
 import { Ds2LinkError } from './transport';
-import type { EncodingChecksumReport } from './telegrams';
+import type { EncodingChecksumReport } from './ported/ds2-tool/programming';
 
 /**
  * The byte a genuine calibration begins with, on each processor.

@@ -14,8 +14,8 @@ import {
 import { Ds2Link } from './transport';
 import { practiceEcuImage, practiceProgrammingTransport } from './practiceEcu';
 import {
-    buildEraseTelegram, buildWriteTelegram, buildJumpTelegram, buildFinishTelegram,
-    buildRecyclingTelegram, buildReadTelegram, buildBaudRateTelegram, buildEncodingChecksumTelegram,
+    buildEraseTelegram, buildWriteTelegram, buildJumpTelegram, buildFinishTelegram, buildRecyclingTelegram,
+    buildReadTelegram, buildBaudRateTelegram, buildEncodingChecksumTelegram,
 } from './telegrams';
 import { assertLoaderCodeIsStageable, buildStagedSector, LOADER_CODE_CAPACITY } from './blLoader';
 import { planFullSpaceRead, buildRawReadTelegram } from './fullSpaceRead';

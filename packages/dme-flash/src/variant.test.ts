@@ -7,7 +7,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseAustauschDatei } from './paband';
-import { calibrationPairFrom, analyseChecksums, correctChecksums } from './calibrationImage';
+import { calibrationPairFrom } from './calibrationImage';
+import { analyseChecksums, correctChecksums } from './ported/ds2-tool/calibrationChecksum';
 import {
     buildVariant, verifyManifest, variantWarnings, variantLabel, dtcEnabled, DTC_RECORDS,
     MAP_LATER_IS_OFF, MAP_DTC_STAYS_ENABLED, type VariantChoice,

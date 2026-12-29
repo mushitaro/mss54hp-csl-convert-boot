@@ -15,9 +15,8 @@
  * checks the result. The bytes come from an injected reader, so the whole thing runs against a
  * mock with no cable - which is the only way to test a read path without a car.
  */
-import {
-    Segment, resolveFlashAddress, windowsForSegment, WRITE_CHUNK_MAX, type SegmentId,
-} from './regionMap';
+import { Segment, type SegmentId } from './ported/ds2-tool/programming';
+import { resolveFlashAddress, windowsForSegment, WRITE_CHUNK_MAX } from './regionMap';
 import { IMAGE_WINDOWS, FULL_IMAGE_LENGTH, type ImageWindow } from './imageLayout';
 
 /**

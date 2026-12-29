@@ -20,9 +20,9 @@
  * patched calibration pair plus a manifest; sending it anywhere is a separate concern.
  */
 import {
-    CALIBRATION_PAIR_LENGTH, correctChecksums, analyseChecksums, halfOf,
-    type Half, type HalfChecksum,
-} from './calibrationImage';
+    CALIBRATION_PAIR_LENGTH, correctChecksums, analyseChecksums, type Half, type HalfChecksum,
+} from './ported/ds2-tool/calibrationChecksum';
+import { halfOf } from './calibrationImage';
 
 // --- The options the UI offers -------------------------------------------------------------
 

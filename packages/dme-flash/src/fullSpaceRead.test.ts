@@ -13,8 +13,9 @@ import {
     planFullSpaceRead, planWholeDmeRead, buildRawReadTelegram, runFullSpaceRead,
     compareReads, placeIntoFullImage, processorImageBase,
 } from './fullSpaceRead';
-import { LinearReadSegment } from './telegrams';
-import { Segment, WRITE_CHUNK_MAX } from './regionMap';
+import { LinearReadSegment } from './ported/ds2-tool/programming';
+import { Segment } from './ported/ds2-tool/programming';
+import { WRITE_CHUNK_MAX } from './regionMap';
 import { READ_CHUNK_MAX, type ChunkReader } from './backupPlan';
 import { FULL_IMAGE_LENGTH, isProtectedImageOffset, type Processor } from './imageLayout';
 import { extractSa0, verifyBootloaderCrc, SA0_LENGTH } from './bootloaderImage';

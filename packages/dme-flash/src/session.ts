@@ -14,17 +14,17 @@
  * Two independent passes, compared byte for byte, is the difference between a file and a backup.
  */
 import { Ds2Link, Ds2LinkError, TIMEOUTS, WRITE_RETRY_ATTEMPTS, type ByteTransport, type Ds2LinkOptions } from './transport';
-import { Ds2Status, statusOf, describeDs2Status, type Ds2Response } from './ds2';
+import { Ds2Status, statusOf, describeDs2Status, type Ds2Response } from './ported/ds2-tool/ds2';
 import {
-    buildReadTelegram, buildEncodingChecksumTelegram, decodeEncodingChecksum,
-    buildRecyclingTelegram, buildFinishTelegram, buildBaudRateTelegram, parseWriteAcknowledgement,
-    buildEraseTelegram, buildWriteTelegram, describeWriteVerify,
-    type EncodingChecksumReport,
+    buildReadTelegram, buildEncodingChecksumTelegram, buildRecyclingTelegram, buildFinishTelegram,
+    buildBaudRateTelegram, buildEraseTelegram, buildWriteTelegram,
 } from './telegrams';
 import {
-    DEFAULT_ACCESS_LEVEL, SEED_RESPONSE_LENGTH,
-    buildSeedRequestPayload, buildKeyPayload, calculateKey,
-} from './seedKey';
+    decodeEncodingChecksum, parseWriteAcknowledgement, describeWriteVerify, type EncodingChecksumReport,
+} from './ported/ds2-tool/programming';
+import {
+    DEFAULT_ACCESS_LEVEL, SEED_RESPONSE_LENGTH, buildSeedRequestPayload, buildKeyPayload, calculateKey,
+} from './ported/ds2-tool/seedKey';
 import {
     planFullSpaceRead, planWholeDmeRead, processorImageBase, compareReads,
     PROCESSOR_FLASH_LENGTH, CENSORED_RANGE, type RawReadPlan,
@@ -33,12 +33,11 @@ import { READ_CHUNK_MAX } from './backupPlan';
 import { FULL_IMAGE_LENGTH, type Processor } from './imageLayout';
 import { extractSa0, verifyBootloaderCrc, identifyBootloader, masterProgramNumbers } from './bootloaderImage';
 import {
-    FREE_IDENTIFIERS, ServiceBlock, FAST_ENTRY_PREP_MARKER, FAST_READ_BAUD,
-    RECYCLE_ONLY_ADDRESS, RECYCLE_OFF_ADDRESS,
-    buildPreservationPlan, serviceBlockMatches, toDs2Address, planBytes, chunkSpan,
-    buildFastEntryEraseTelegram, buildFastEntryWriteTelegram,
-    type Span, type VerifiedBackup,
+    FREE_IDENTIFIERS, FAST_READ_BAUD, buildPreservationPlan, serviceBlockMatches, toDs2Address, planBytes,
+    chunkSpan, buildFastEntryEraseTelegram, buildFastEntryWriteTelegram, type Span, type VerifiedBackup,
 } from './fastEntry';
+import { ServiceBlock, FAST_ENTRY_PREP_MARKER } from './ported/ds2-tool/serviceBlock';
+import { RECYCLE_ONLY_ADDRESS, RECYCLE_OFF_ADDRESS } from './ported/ds2-tool/programming';
 import { assertWriteUnlocked, FAST_ENTRY_WRITE_ENABLED } from './writeLock';
 import { requireProgrammingCounter, inspectProgrammingCounter, FAST_ENTRY_COUNTER_MINIMUM } from './programmingState';
 

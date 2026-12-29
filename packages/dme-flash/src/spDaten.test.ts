@@ -18,7 +18,7 @@ import { extractSa0, identifyBootloader } from './bootloaderImage';
 import {
     buildVariant, verifyManifest, variantLabel, variantWarnings, type VariantChoice,
 } from './variant';
-import { analyseChecksums, correctChecksums } from './calibrationImage';
+import { analyseChecksums, correctChecksums } from './ported/ds2-tool/calibrationChecksum';
 
 const SP_DATEN = process.env.SP_DATEN_MSS54
     ?? String.raw`C:\Users\kazuh\E46M3SMG2_TuningTool\E46_v74\data\MSS54`;

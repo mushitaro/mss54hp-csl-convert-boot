@@ -9,13 +9,12 @@ import { describe, it, expect } from 'vitest';
 import { READ_CHUNK_MAX } from './backupPlan';
 import { readFileSync, existsSync } from 'node:fs';
 import {
-    FREE_IDENTIFIERS, SERVICE_BLOCK_DS2, FAST_ENTRY_NIBBLES, ServiceBlock, FAST_ENTRY_PREP_MARKER,
-    FAST_READ_BAUD, DEVICE_TURNAROUND_MS,
-    toDs2Address, serviceBlockImageRange, extractServiceBlock, computeNonErasedSpans, clipToWindow,
-    mergeSpans, planBytes, identityText, buildPreservationPlan, serviceBlockMatches, estimateRead,
-    chunkSpan, buildFastEntryEraseTelegram, buildFastEntryWriteTelegram,
-    type Span, type VerifiedBackup,
+    FREE_IDENTIFIERS, FAST_ENTRY_NIBBLES, FAST_READ_BAUD, DEVICE_TURNAROUND_MS, toDs2Address,
+    serviceBlockImageRange, extractServiceBlock, computeNonErasedSpans, clipToWindow, mergeSpans, planBytes,
+    identityText, buildPreservationPlan, serviceBlockMatches, estimateRead, chunkSpan,
+    buildFastEntryEraseTelegram, buildFastEntryWriteTelegram, type Span, type VerifiedBackup,
 } from './fastEntry';
+import { SERVICE_BLOCK_DS2, ServiceBlock, FAST_ENTRY_PREP_MARKER } from './ported/ds2-tool/serviceBlock';
 import { HARDWARE_WRITE_ENABLED, WriteLockedError } from './writeLock';
 import { assertDivisorTable } from './webUsbFtdiTransport';
 import { eraseNibbleAllowed, ERASE_ALLOWED_NIBBLES } from './telegrams';

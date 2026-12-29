@@ -43,6 +43,10 @@ const COPY = {
                 what: 'コミュニティによる、0401 プログラムへの修正。本アプリは受け取ったファイルを純正の .0PA と照らし、決まった 8 か所だけが違うことを確かめてから使います。',
             },
             {
+                who: 'karter16 — MSS54 DS2 Tool',
+                what: 'DS2 の電文の形、ログインの鍵、メモリの区分、車両情報の配置、データのチェックサム。本アプリのこれらの部分は、このツールからの移植です。',
+            },
+            {
                 who: 'karter16 — CSL 0401 Disassembly Notes',
                 what: 'CPU32 の逆アセンブル。フラッシュの領域とコマンド表の読み解きは、これと照らして確かめています。',
             },
@@ -75,6 +79,10 @@ const COPY = {
             {
                 who: 'MSS54HP CSL 0401 Community Patch v1',
                 what: 'The community’s edits to the 0401 program. This application checks a supplied file against the factory .0PA and uses it only if exactly the eight known spans differ.',
+            },
+            {
+                who: 'karter16 — MSS54 DS2 Tool',
+                what: 'The DS2 frame, the login key, the memory segments, where the car’s identity is kept, the data checksums. These parts of the application are ports of it.',
             },
             {
                 who: 'karter16 — CSL 0401 Disassembly Notes',

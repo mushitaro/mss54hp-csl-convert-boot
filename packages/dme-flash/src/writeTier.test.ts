@@ -22,10 +22,9 @@ import {
     tierForAddress, tierEnabled, assertWriteUnlocked, WriteLockedError,
     HARDWARE_WRITE_ENABLED, FAST_ENTRY_WRITE_ENABLED,
 } from './writeLock';
-import {
-    SERVICE_BLOCK_DS2, FREE_IDENTIFIERS, RECYCLE_ONLY_ADDRESS, RECYCLE_OFF_ADDRESS,
-    buildFastEntryEraseTelegram, buildFastEntryWriteTelegram,
-} from './fastEntry';
+import { SERVICE_BLOCK_DS2 } from './ported/ds2-tool/serviceBlock';
+import { FREE_IDENTIFIERS, buildFastEntryEraseTelegram, buildFastEntryWriteTelegram } from './fastEntry';
+import { RECYCLE_ONLY_ADDRESS, RECYCLE_OFF_ADDRESS } from './ported/ds2-tool/programming';
 import { STAGING_DS2_ADDRESS, buildProbeSector, buildStagedSector } from './blLoader';
 import { buildJumpTelegram } from './telegrams';
 import { Ds2Link } from './transport';

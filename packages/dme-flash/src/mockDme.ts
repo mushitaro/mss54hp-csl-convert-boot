@@ -19,9 +19,10 @@
  * It deliberately does NOT implement writes. A mock that accepted them would let a bug in the
  * write path look tested when nothing had been proven at all.
  */
-import { DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, Ds2Status } from './ds2';
-import { Command, LinearReadSegment } from './telegrams';
-import { SEED_RESPONSE_LENGTH, calculateKey } from './seedKey';
+import { DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, Ds2Status } from './ported/ds2-tool/ds2';
+import { Command } from './telegrams';
+import { LinearReadSegment } from './ported/ds2-tool/programming';
+import { SEED_RESPONSE_LENGTH, calculateKey } from './ported/ds2-tool/seedKey';
 import type { ByteTransport } from './transport';
 
 /** Nibble to physical flash base, recovered from the firmware's own dispatch table. */

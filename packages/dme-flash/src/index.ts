@@ -46,9 +46,15 @@ export * from './calibrationRestore';
 export * from './fastEntry';
 
 // --- protocol -------------------------------------------------------------------------------
-export * from './ds2';
 export * from './telegrams';
-export * from './seedKey';
+export * from './echoMismatch';
+
+// --- ported from karter16's MSS54 DS2 Tool (see the README there) ----------------------------
+export * from './ported/ds2-tool/ds2';
+export * from './ported/ds2-tool/seedKey';
+export * from './ported/ds2-tool/programming';
+export * from './ported/ds2-tool/serviceBlock';
+export * from './ported/ds2-tool/calibrationChecksum';
 
 // --- execution ------------------------------------------------------------------------------
 export * from './transport';

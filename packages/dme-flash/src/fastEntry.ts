@@ -49,24 +49,15 @@
  * cable in the loop.
  */
 import type { Processor } from './imageLayout';
+import { SERVICE_BLOCK_DS2, ServiceBlock } from './ported/ds2-tool/serviceBlock';
 import { READ_CHUNK_MAX } from './backupPlan';
 import { Command } from './telegrams';
-import { Segment, WRITE_CHUNK_MAX } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { WRITE_CHUNK_MAX } from './regionMap';
 import { assertWriteUnlocked } from './writeLock';
 
 /** The Free Identifiers sector in per-processor coordinates - one Am29F400 8 KiB erase block. */
 export const FREE_IDENTIFIERS = { start: 0x4000, end: 0x6000, length: 0x2000 } as const;
-
-/**
- * DS2 base address of the sector on each processor.
- *
- * `(nibble << 20) | offset`, Free Identifiers being nibble 0 with the slave adding 8. The offset
- * within the sector is the same on both.
- */
-export const SERVICE_BLOCK_DS2: Readonly<Record<Processor, number>> = {
-    master: 0x000000,
-    slave: 0x800000,
-} as const;
 
 /**
  * Nibbles fast entry is permitted to erase, kept **separate** from the general
@@ -78,48 +69,6 @@ export const SERVICE_BLOCK_DS2: Readonly<Record<Processor, number>> = {
  * authorises exactly one caller.
  */
 export const FAST_ENTRY_NIBBLES: readonly number[] = [0x0, 0x8] as const;
-
-/** Offsets inside the sector, from the reference implementation and the 0401 disassembly. */
-export const ServiceBlock = {
-    /** The flash counter: 256 bytes of 2-byte big-endian markers. */
-    counterOffset: 0x800,
-    counterLength: 256,
-    /**
-     * The boot-handoff vector, 0x84 into the counter block.
-     *
-     * `if (*aif_entry == 0xf500 || *aif_entry == 0xf5) { (*DAT_00004884)(); }` - consulted when the
-     * counter's marker says a programming session is open. Lose it and the bootloader has nowhere
-     * to jump. This is why the whole 256 bytes are preserved unconditionally rather than because
-     * some map said they were non-blank.
-     */
-    bootHandoffVectorOffset: 0x884,
-    /** Where the marker that permits this erase is written. */
-    prepMarkerOffset: 0x900,
-    /**
-     * The identity record area, at full-image 0x5D50.
-     *
-     * Named for where it starts rather than for what it contains, because what it contains is a
-     * structured record and not a 13-byte ASCII VIN: on a real capture this run holds packed
-     * part-number and identity fields with only fragments of printable text. Community notes
-     * describe it as "VIN at 0x5D50"; the bytes say the VIN is a field *within* a record there.
-     * Nothing in this module depends on decoding it - see `serviceBlockMatches`.
-     */
-    identityOffset: 0x1d50,
-    identityLength: 0x40,
-    /** Known slots per processor. One programming session consumes one. */
-    flashCounterSlots: 30,
-} as const;
-
-/**
- * `50 60 70 33` - the marker the DME wants at `prepMarkerOffset` before it will permit this erase.
- *
- * Not to be confused with ASCII `K16.` at the same offset, which prepares a counter *clear*. Same
- * address, different payload, different operation.
- *
- * Written only when those four bytes are still erased: a DME that has had fast entry run before
- * already carries it, and programming an already-programmed cell is what the verify byte rejects.
- */
-export const FAST_ENTRY_PREP_MARKER = new Uint8Array([0x50, 0x60, 0x70, 0x33]);
 
 /** The rate fast entry exists to reach. The other two the ECU implements need no erase to select. */
 export const FAST_READ_BAUD = 125000;
@@ -411,16 +360,6 @@ export const DEVICE_TURNAROUND_MS = 53;
 // Telegrams, authorised here and nowhere else
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Recycling-control addresses used by fast entry.
- *
- * The address is a state key, not a location: handler 0x3126 maps `0x424150 + n` onto a state byte
- * at 0xFFD150. `0x424151` ("BAQ") gives 0xC7, which is what suppresses the tail-guard sector erase
- * so the 8 KiB block is the only thing that goes. `0x424152` closes it again; the reference tool
- * sends both and this does the same rather than guessing that one is optional.
- */
-export const RECYCLE_ONLY_ADDRESS = 0x424151;
-export const RECYCLE_OFF_ADDRESS = 0x424152;
 
 /**
  * Erase telegram for one processor's service block.

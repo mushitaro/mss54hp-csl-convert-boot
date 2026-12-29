@@ -26,10 +26,11 @@
  *
  * Pure: produces a plan and reassembles bytes from an injected reader. No transport.
  */
-import { Segment } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
 import { FULL_IMAGE_LENGTH, type Processor } from './imageLayout';
 import { READ_CHUNK_MAX, type ChunkReader, type ContentSummary, summariseContent } from './backupPlan';
-import { LinearReadSegment, buildReadTelegram } from './telegrams';
+import { LinearReadSegment } from './ported/ds2-tool/programming';
+import { buildReadTelegram } from './telegrams';
 
 /** Bytes of flash per processor - one Am29F400BB. */
 export const PROCESSOR_FLASH_LENGTH = 0x80000;

@@ -10,7 +10,8 @@ import {
     planFlash, validateSequence, assertFlashable, describePlan, ERASE_SESSION_ADDRESS,
     type FlashPlan, type FlashStep,
 } from './flashSequence';
-import { WRITE_CHUNK_MAX, Segment } from './regionMap';
+import { WRITE_CHUNK_MAX } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
 import { IMAGE_WINDOWS, FULL_IMAGE_LENGTH } from './imageLayout';
 
 function fullImage(): Uint8Array {

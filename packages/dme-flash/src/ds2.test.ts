@@ -7,10 +7,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-    DME_DS2_ADDRESS, DS2_MAX_DATA_LENGTH,
-    ds2Checksum, buildDs2Frame, parseDs2Frame, expectedDs2Length, statusOf, isPositive,
-    Ds2Status, describeDs2Status, toHex,
-} from './ds2';
+    DME_DS2_ADDRESS, DS2_MAX_DATA_LENGTH, ds2Checksum, buildDs2Frame, parseDs2Frame, expectedDs2Length,
+    statusOf, isPositive, Ds2Status, describeDs2Status, toHex,
+} from './ported/ds2-tool/ds2';
 
 function bytes(hex: string): Uint8Array {
     return Uint8Array.from(hex.trim().split(/\s+/), (h) => parseInt(h, 16));

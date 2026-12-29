@@ -17,9 +17,8 @@
  *
  * Nothing here opens a session or sends a telegram. Execution is a separate, injected concern.
  */
-import {
-    Segment, resolveFlashAddress, WRITE_CHUNK_MAX, RESPONSE_ADDRESS_REJECTED,
-} from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { resolveFlashAddress, WRITE_CHUNK_MAX, RESPONSE_ADDRESS_REJECTED } from './regionMap';
 import {
     IMAGE_WINDOWS, FULL_IMAGE_LENGTH, isProtectedImageOffset, ds2ToImageOffset, type ImageWindow, type WindowKind,
 } from './imageLayout';

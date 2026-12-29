@@ -11,14 +11,15 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-    Command, LinearReadSegment, BAUD_RATES, WRITE_VERIFY,
-    ERASE_ALLOWED_NIBBLES, WRITE_ALLOWED_NIBBLES, BOOTLOADER_NIBBLES,
-    nibbleOf, eraseNibbleAllowed, writeNibbleAllowed, eraseNibbleRefusal, writeNibbleRefusal,
-    buildReadTelegram, buildBaudRateTelegram, buildEncodingChecksumTelegram,
-    decodeEncodingChecksum, describeWriteVerify, parseWriteAcknowledgement,
+    Command, BAUD_RATES, ERASE_ALLOWED_NIBBLES, WRITE_ALLOWED_NIBBLES, BOOTLOADER_NIBBLES, nibbleOf,
+    eraseNibbleAllowed, writeNibbleAllowed, eraseNibbleRefusal, writeNibbleRefusal, buildReadTelegram,
+    buildBaudRateTelegram, buildEncodingChecksumTelegram,
 } from './telegrams';
-import { buildDs2Frame, DME_DS2_ADDRESS, parseDs2Frame, Ds2Status, toHex } from './ds2';
-import { Segment } from './regionMap';
+import {
+    LinearReadSegment, WRITE_VERIFY, decodeEncodingChecksum, describeWriteVerify, parseWriteAcknowledgement,
+} from './ported/ds2-tool/programming';
+import { buildDs2Frame, DME_DS2_ADDRESS, parseDs2Frame, Ds2Status, toHex } from './ported/ds2-tool/ds2';
+import { Segment } from './ported/ds2-tool/programming';
 import { buildReadPayload } from './backupPlan';
 
 /** Hex string of a complete DS2 frame carrying `data`, for comparison with SGBD templates. */
