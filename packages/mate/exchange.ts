@@ -84,6 +84,12 @@ export interface RepeatOptions extends AskOptions {
      */
     readonly marker?: boolean;
     /**
+     * The request is one that is sent a single time. Where a request to the same device is in doubt
+     * (nothing of it came back from the line), it counts as open before this one goes: the marker
+     * is asked first, and without its answer this request stays unsent.
+     */
+    readonly once?: boolean;
+    /**
      * For a read, with `yields`: after a try that got no answer at all, the wait for the next
      * try's answer gives way to what must go first, as the pauses between the tries do. A
      * device that said nothing to the last try is not one whose answer is about to begin.
@@ -121,6 +127,19 @@ interface Owed {
     readonly ask: object;
     /** A marker of the link's own: its answer is a value for nobody. */
     readonly marker?: true;
+}
+
+/**
+ * A request whose own bytes did not come back from the line at all. Mostly it never went out: the
+ * cable is not on the vehicle. But a computer or a cable that stood still for a while returns
+ * nothing either, and then the device heard the request, and what was sent and its answer arrive
+ * later. Which of the two it was shows only afterwards, so the request is kept aside until then.
+ */
+interface Doubted {
+    readonly address: number;
+    /** As it was sent, to know it when the line returns it. */
+    readonly request: Uint8Array;
+    readonly entry: Owed;
 }
 
 /**
@@ -174,6 +193,15 @@ export class Exchanges {
      * app was using when it asked.
      */
     private readonly owed = new Map<number, Owed[]>();
+    /**
+     * Requests that may or may not have gone out, oldest first. They are not open: no marker is
+     * asked for them and nothing waits for them, so a cable that is not on the vehicle costs what
+     * it costs today. They become open when the line shows that it carried them (`lineSpoke`),
+     * and they are over when it shows that it did not (`cameBack`).
+     */
+    private doubted: Doubted[] = [];
+    /** The call whose request came back from the line while the same request of another call was in doubt. */
+    private sharedBy: object | null = null;
     /** When the last exchange ended, whoever it was with. */
     private heardAt = -Infinity;
     private aside = false;
@@ -209,6 +237,9 @@ export class Exchanges {
         this.watch?.began(options.label ?? peer.name, now());
         let answered = false;
         let alone = false;
+        // Whether what came back may as well be an earlier request with the same bytes.
+        let shared = false;
+        this.sharedBy = null;
         const mine = this.entry(peer, body, ask);
         try {
             try {
@@ -220,7 +251,15 @@ export class Exchanges {
             alone = this.owes(peer).length === 0;
             this.owe(peer, mine);
 
-            if (this.returns) await this.takeReturned(request, answerMs, 'unknown');
+            if (this.returns) {
+                await this.takeReturned(request, answerMs, 'unknown');
+                if (this.cameBack(peer, request, ask)) {
+                    shared = true;
+                    this.sharedBy = ask;
+                }
+                // A request that was in doubt may be open now, and then this one is not alone.
+                alone &&= !shared && this.owes(peer).length === 1;
+            }
             this.watch?.sent(this.returns);
 
             let worksUntil = Infinity;
@@ -250,15 +289,17 @@ export class Exchanges {
                         this.counts.thrownAway++;
                         continue;
                     }
-                    certain = closed !== null && closed.ask === ask;
+                    certain = !shared && closed !== null && closed.ask === ask;
                 }
                 answered = true;
                 return { address: frame.address, body: frame.body, bytes, certain };
             }
         } catch (e) {
             if (e instanceof LinkError && e.code === 'not-returned' && e.returned === 'nothing' && this.cable.queued === 0 && this.cable.fault === null) {
-                // Nothing came back at all: the request did not reach the wire, so nobody owes an answer to it.
+                // Nothing came back at all. Most likely the request did not reach the wire, and then
+                // nobody owes an answer to it. A line that only stood still shows that later.
                 this.drop(peer, mine);
+                this.doubt(peer.address, request, mine);
             }
             throw e;
         } finally {
@@ -302,6 +343,8 @@ export class Exchanges {
                 // Clearing costs nothing on a clean line. The pause after it is for a line that
                 // was disturbed, so a clean first try does not pay it.
                 const dirty = this.cable.fault !== null || this.cable.queued > 0;
+                // Something arrived that nobody was waiting for: a request in doubt went out after all.
+                if (dirty) this.lineSpoke();
                 if (clearWhen === 'every-try' || (clearWhen === 'after-a-failure' ? attempt > 1 : dirty)) await this.clear(peer, lightly);
                 if (settleWhen === 'always' || (settleWhen === 'after-trouble' && (attempt > 1 || dirty))) await this.pause(this.steps.settleMs, yields);
                 // Requests that got no answer may still get one, and an answer does not say which
@@ -309,6 +352,10 @@ export class Exchanges {
                 // device that has a marker is asked it first. Where only earlier tries of this
                 // request are open, whatever comes answers it, and nothing more is sent than today.
                 let until: number | undefined;
+                // A request that cannot be asked again does not go onto a line that is in doubt: a
+                // device that heard the request before may answer it into this one, or the line
+                // may stand still and take this one along without saying so.
+                if (options.once === true && options.marker !== false && peer.marker) this.lineSpoke(peer.address);
                 if (options.marker !== false && peer.marker && this.owes(peer).some((entry) => entry.ask !== ask && !entry.marker)) {
                     if (yields && this.aside) throw new SteppedAside();
                     // The marker and the request share the time one try has today.
@@ -320,6 +367,11 @@ export class Exchanges {
                 // Nothing at all came to the try before: this one's wait is not worth more than what must go first.
                 const yieldsWaiting = options.yieldsWhenSilent === true && lastError instanceof LinkError && lastError.code === 'no-answer';
                 let reply = await this.exchange(peer, body, mayGo, { ...options, until, yieldsWaiting }, ask);
+                if (this.sharedBy === ask && !reply.certain && options.marker !== false && peer.marker) {
+                    // The same request went out before and nothing came back from the line then. Whether
+                    // this answers that one or this one cannot be told; the next try has the marker in front.
+                    throw new LinkError('line-disturbed', `${peer.name} may have answered the same request from before, which the line had not returned`, { outcome: 'unknown', received: reply.bytes });
+                }
                 if (options.askWhileBusy) reply = await this.whileBusy(peer, body, reply, mayGo, options, ask);
                 if (peer.judge(body, reply) === 'unrelated') {
                     // Not an answer to this question, by the device's own measure. The right one may still come.
@@ -402,6 +454,7 @@ export class Exchanges {
     /** Forgets what the last connection was waiting for. */
     forget(): void {
         this.owed.clear();
+        this.doubted = [];
         this.heardAt = -Infinity;
         this.aside = false;
     }
@@ -414,6 +467,7 @@ export class Exchanges {
     /** Takes the requests of this device that got no answer as over. */
     forgetOf(peer: Peer): void {
         this.owed.delete(peer.address);
+        this.doubted = this.doubted.filter((doubt) => doubt.address !== peer.address);
     }
 
     /**
@@ -457,9 +511,13 @@ export class Exchanges {
             } catch (e) {
                 throw this.translate(e, 'not-sent');
             }
-            this.owe(peer, this.entry(peer, body, {}, true));
+            const ask = {};
+            this.owe(peer, this.entry(peer, body, ask, true));
             this.counts.markers++;
-            if (this.returns) await this.takeReturned(request, answerMs, 'not-sent');
+            if (this.returns) {
+                await this.takeReturned(request, answerMs, 'not-sent');
+                this.cameBack(peer, request, ask);
+            }
             this.watch?.sent(this.returns);
         };
         // More messages than this cannot be owed: the open requests, this marker, and a few that nobody knows of.
@@ -575,8 +633,12 @@ export class Exchanges {
 
     /** The requests of this device that may still be answered, oldest first. */
     private owes(peer: Peer): Owed[] {
-        let list = this.owed.get(peer.address);
-        if (!list) this.owed.set(peer.address, (list = []));
+        return this.owesAt(peer.address);
+    }
+
+    private owesAt(address: number): Owed[] {
+        let list = this.owed.get(address);
+        if (!list) this.owed.set(address, (list = []));
         const at = now();
         for (let i = list.length - 1; i >= 0; i--) if (at > list[i]!.until) list.splice(i, 1);
         return list;
@@ -591,6 +653,63 @@ export class Exchanges {
         const list = this.owes(peer);
         list.push(entry);
         if (list.length > MOST_OPEN) list.shift();
+    }
+
+    /** Keeps a request whose own bytes did not come back: not open, and not forgotten. */
+    private doubt(address: number, request: Uint8Array, entry: Owed): void {
+        this.doubted.push({ address, request, entry });
+        if (this.doubted.length > MOST_OPEN) this.doubted.shift();
+    }
+
+    /** The requests in doubt whose time is not over. */
+    private inDoubt(): Doubted[] {
+        const at = now();
+        if (this.doubted.some((doubt) => at > doubt.entry.until)) this.doubted = this.doubted.filter((doubt) => at <= doubt.entry.until);
+        return this.doubted;
+    }
+
+    /**
+     * The line carried something nobody was waiting for: bytes that lay there before a request,
+     * a receiver fault, or other bytes where a request was to come back. A request in doubt then
+     * went out after all, and its answer may come like that of any request without one. They are
+     * open from here on, in the order they were sent. `only` keeps it to one device.
+     */
+    private lineSpoke(only?: number): void {
+        const stay: Doubted[] = [];
+        for (const doubt of this.inDoubt()) {
+            if (only !== undefined && doubt.address !== only) {
+                stay.push(doubt);
+                continue;
+            }
+            const list = this.owesAt(doubt.address);
+            let at = list.length;
+            while (at > 0 && list[at - 1]!.sentAt > doubt.entry.sentAt) at--;
+            list.splice(at, 0, doubt.entry);
+            if (list.length > MOST_OPEN) list.shift();
+        }
+        this.doubted = stay;
+    }
+
+    /**
+     * A request's own bytes came back from the line, right. A line hands on what it carries in
+     * the order it carried it, so a request in doubt with other bytes did not go out: its bytes
+     * would have come first. Those are over.
+     *
+     * Where a request in doubt has the same bytes, what came back may be that one, and then the
+     * answer to one of the two is still to come. A device that has a marker has its requests in
+     * doubt as open ones from here on, so that a marker settles it before another call is asked;
+     * within the tries of one call a late answer to an earlier try answers the call, as always.
+     * Returns whether the same bytes were in doubt from another call: then what is answered now
+     * may be the answer to that one.
+     */
+    private cameBack(peer: Peer, request: Uint8Array, ask: object): boolean {
+        const same = this.inDoubt().filter((doubt) => sameBytes(doubt.request, request));
+        if (same.length === 0) {
+            this.doubted = [];
+            return false;
+        }
+        if (peer.marker) this.lineSpoke(peer.address);
+        return same.some((doubt) => doubt.entry.ask !== ask);
     }
 
     private drop(peer: Peer, entry: Owed): void {
@@ -640,6 +759,7 @@ export class Exchanges {
      */
     async clear(peer?: Peer, lightly = false): Promise<void> {
         const fault = this.cable.fault;
+        if (fault !== null || this.cable.queued > 0) this.lineSpoke();
         if (fault === null) {
             const dropped = this.cable.discard();
             if (peer && dropped) this.readDropped(peer, dropped);
@@ -726,6 +846,7 @@ export class Exchanges {
         } catch (e) {
             if (!(e instanceof CableError) || e.code !== 'timeout') throw this.translate(e, outcome);
             const nothing = this.cable.queued === 0;
+            if (!nothing) this.lineSpoke();
             throw new LinkError(
                 'not-returned',
                 nothing ? 'The line did not return what was sent: nothing came back. Is the cable on the car, and the ignition on?' : 'The line returned only a part of what was sent',
@@ -733,6 +854,7 @@ export class Exchanges {
             );
         }
         if (sameBytes(returned, request)) return;
+        this.lineSpoke();
         const fault = this.cable.fault;
         throw new LinkError(
             'not-returned',

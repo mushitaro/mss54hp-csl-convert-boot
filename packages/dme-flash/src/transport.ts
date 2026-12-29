@@ -243,9 +243,12 @@ export class Ds2Link {
     /** Something may be on its way that Mate's books do not hold. Only the answer to a marker ends that. */
     private doubtful = false;
     /**
-     * What went out without coming back as an echo, newest last. Mate takes it for never sent, and mostly
-     * that is so. Where the cable or the computer stood still, it did reach the DME: its echo and its answer
-     * come later, and would be taken for those of the next telegram.
+     * What went out without coming back as an echo, newest last. Mostly it was never sent. Where the cable or
+     * the computer stood still, it did reach the DME: its echo and its answer come later, and would be taken
+     * for those of the next telegram. Mate keeps such a request aside too, and puts one marker
+     * in front of a write. Here the next telegram has one in front in any case, tried as
+     * often as a read: a stall may last longer than that telegram's own tries, and an echo that was cleared
+     * out of the cable's chip shows nothing.
      */
     private unreturned: Uint8Array[] = [];
     /** The last read that failed never went out: the marker in front of it had no answer. */

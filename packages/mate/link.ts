@@ -659,6 +659,7 @@ export class Link {
                     yieldsWhenSilent: !write,
                     askWhileBusy: !write,
                     marker: !job.alone,
+                    once: write,
                     // Asked a moment ago, unless the preparation took its time in between.
                     before: () => {
                         if (checkedAt !== performance.now()) this.check(job, false);
