@@ -201,6 +201,19 @@ describe('a cable or a computer that stood still for a while', () => {
         expect(names(sent).filter((what) => what === 'write')).toHaveLength(2);
         expect([...image.subarray(0x88000, 0x88008)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     });
+
+    it.each(STALLS)('puts a marker between what no marker followed and the erase after it: %i ms', async (stalledMs) => {
+        // Nothing reads in between, which would have cleared the line by itself.
+        const { overUsb, sent, image } = dmeOnALine((what, nth) => (what === 'other' && nth === 0 ? { stalledMs } : undefined));
+        const session = await overUsb();
+        await timed(session.ident());
+        await timed(withSimulatedEcu(async () => {
+            await session.eraseWindow(CALIBRATION);
+            await session.writeChunk(CALIBRATION, Uint8Array.of(1, 2, 3, 4));
+        }));
+        expect(names(sent).filter((what) => what === 'erase' || what === 'write')).toEqual(['erase', 'write']);
+        expect([...image.subarray(0x88000, 0x88004)]).toEqual([1, 2, 3, 4]);
+    });
 });
 
 describe('a cable that was pulled out', () => {

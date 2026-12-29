@@ -9,7 +9,8 @@ import { withSimulatedEcu } from './writeLock';
 const { plain } = dmeAt(DME_DS2_ADDRESS);
 const judged = (request: Uint8Array, ...body: number[]): string =>
     plain.judge(request, { address: DME_DS2_ADDRESS, body: Uint8Array.from(body) });
-const nothingGoesWrong = (answers: (request: Uint8Array) => Uint8Array | null) => {
+/** Answers at once. `null` is no answer, `undefined` not even the echo. */
+const nothingGoesWrong = (answers: (request: Uint8Array) => Uint8Array | null | undefined) => {
     const sent: Uint8Array[] = [];
     let waiting: number[] = [];
     const transport: ByteTransport = {
@@ -18,7 +19,7 @@ const nothingGoesWrong = (answers: (request: Uint8Array) => Uint8Array | null) =
             const request = parseDs2Frame(bytes).data!;
             sent.push(request);
             const answer = answers(request);
-            waiting.push(...bytes, ...(answer ? buildDs2Frame(DME_DS2_ADDRESS, answer) : []));
+            if (answer !== undefined) waiting.push(...bytes, ...(answer ? buildDs2Frame(DME_DS2_ADDRESS, answer) : []));
         },
         async read(count) {
             if (waiting.length < count) throw new Error('timed out');
@@ -83,5 +84,24 @@ describe('a read that may be tried once', () => {
         const { link, sent } = nothingGoesWrong(() => null);
         for (let i = 0; i < 2; i++) await expect(link.transceiveIdempotent(read, 2000, 1, () => {})).rejects.toThrow(/no reply/);
         expect(sent).toHaveLength(2);
+    });
+});
+
+describe('what comes after a line that stood still', () => {
+    const read = (length: number) => buildReadTelegram(0, 0xa00000, length);
+
+    it('is not handed over as an answer when it is one of the tool\'s own requests', async () => {
+        const { link } = nothingGoesWrong(() => read(122));
+        await expect(link.transceive(Uint8Array.of(Command.Ident))).rejects.toThrow(/own request came late/);
+    });
+
+    it('cannot be mistaken for the marker\'s answer: the marker has another length', async () => {
+        const usual = markerFor([read(122)])![5]!;
+        let still = true;
+        const { link, sent } = nothingGoesWrong((request) => (still ? undefined : Uint8Array.of(Ds2Status.Ack, ...new Array<number>(request[5]!).fill(0))));
+        await expect(link.transceiveIdempotent(read(usual), 2000, 1, () => {})).rejects.toThrow(/no reply/);
+        still = false;
+        await link.transceiveIdempotent(read(122), 2000, 5, () => {});
+        expect(sent.map((request) => request[5])).toEqual([usual, markerFor([read(122), read(usual)])![5], 122]);
     });
 });
