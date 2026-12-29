@@ -9,8 +9,8 @@ import { DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame } from './ported/ds2-tool
 import { Segment } from './ported/ds2-tool/programming';
 import { PracticeDme, practiceEcuImage } from './practiceEcu';
 import { Ds2Session } from './session';
-import { Command } from './telegrams';
-import type { ByteTransport } from './transport';
+import { buildReadTelegram, Command } from './telegrams';
+import { Ds2Link, type ByteTransport } from './transport';
 import { withSimulatedEcu } from './writeLock';
 
 const BYTE_MS = 11_000 / 9600;
@@ -72,7 +72,7 @@ function dmeOnALine(fault: (what: string, nth: number) => Fault | undefined) {
         async drain() { coming = coming.filter((c) => c.at > performance.now()); },
     };
     /** The same DME behind the USB cable: what has arrived is handed over a packet at a time. */
-    const overUsb = async (): Promise<Ds2Session> => {
+    const usbCable = async (): Promise<UsbDmeCable> => {
         const device = new (class extends FakeFtdiDevice {
             override async transferOut(endpoint: number, data: ArrayBufferView | ArrayBufferLike) {
                 heard(Uint8Array.from(data as Uint8Array));
@@ -88,9 +88,10 @@ function dmeOnALine(fault: (what: string, nth: number) => Fault | undefined) {
         const cable = new UsbDmeCable(new FakeFtdiBus(device));
         await timed(cable.connect());
         Object.defineProperty(cable, 'simulated', { value: true });
-        return new Ds2Session(cable);
+        return cable;
     };
-    return { session: new Ds2Session(transport), overUsb, sent, image };
+    const overUsb = async (): Promise<Ds2Session> => new Ds2Session(await usbCable());
+    return { session: new Ds2Session(transport), overUsb, usbCable, sent, image };
 }
 const names = (sent: readonly { what: string }[]): string[] => sent.map((s) => s.what);
 
@@ -213,6 +214,15 @@ describe('a cable or a computer that stood still for a while', () => {
         }));
         expect(names(sent).filter((what) => what === 'erase' || what === 'write')).toEqual(['erase', 'write']);
         expect([...image.subarray(0x88000, 0x88004)]).toEqual([1, 2, 3, 4]);
+    });
+
+    it('asks a marker of another length than the read that was left behind', async () => {
+        const { usbCable, sent } = dmeOnALine((what, nth) => (what === 'read 10' && nth === 0 ? { stalledMs: 2350 } : undefined));
+        const link = new Ds2Link(await usbCable());
+        await expect(timed(link.transceive(buildReadTelegram(0, CALIBRATION, 10)))).rejects.toThrow(/no reply/);
+        await timed(link.transceiveIdempotent(buildReadTelegram(0, CALIBRATION, 122), undefined, undefined, () => {}));
+        // The marker is asked twice: the first time, what the line held back comes in its place.
+        expect(names(sent)).toEqual(['read 10', 'read 12', 'read 12', 'read 122']);
     });
 });
 
