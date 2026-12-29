@@ -28,7 +28,11 @@ async function timed<T>(work: Promise<T>): Promise<T> {
     return end;
 }
 
-interface Fault { readonly thinksMs?: number; readonly lost?: true; readonly unanswered?: true }
+interface Fault {
+    readonly thinksMs?: number; readonly lost?: true; readonly unanswered?: true;
+    /** Nothing reaches the app for this long, its own echo included. It then comes all at once. */
+    readonly stalledMs?: number;
+}
 
 /** `fault` is asked once for every telegram, by what it is and how many of its kind came before it. */
 function dmeOnALine(fault: (what: string, nth: number) => Fault | undefined) {
@@ -36,25 +40,28 @@ function dmeOnALine(fault: (what: string, nth: number) => Fault | undefined) {
     const dme = new PracticeDme(image);
     const sent: { what: string; at: number }[] = [];
     let free = 0;
+    let stalledTo = 0;
     let coming: { at: number; byte: number }[] = [];
     const put = (from: number, bytes: Uint8Array): number => {
-        bytes.forEach((byte, i) => coming.push({ at: from + (i + 1) * BYTE_MS, byte }));
+        bytes.forEach((byte, i) => coming.push({ at: Math.max(from + (i + 1) * BYTE_MS, stalledTo), byte }));
         coming.sort((a, b) => a.at - b.at);
         return from + bytes.length * BYTE_MS;
     };
+    const heard = (bytes: Uint8Array): void => {
+        const request = parseDs2Frame(bytes).data!;
+        const what = request[0] === Command.ReadMemory ? `read ${request[5]}`
+            : request[0] === Command.ProgramControl ? ({ [Segment.Erase]: 'erase', [Segment.Write]: 'write' }[request[1]!] ?? 'control') : 'other';
+        const how = fault(what, sent.filter((s) => s.what === what).length) ?? {};
+        sent.push({ what, at: performance.now() });
+        if (how.lost) return;
+        if (how.stalledMs) stalledTo = performance.now() + how.stalledMs;
+        const over = put(performance.now(), bytes);
+        const answer = buildDs2Frame(DME_DS2_ADDRESS, dme.respond(request));
+        if (!how.unanswered) free = put(Math.max(over, free) + (how.thinksMs ?? 53), answer);
+    };
     const transport: ByteTransport = {
         simulated: true,
-        async write(bytes) {
-            const request = parseDs2Frame(bytes).data!;
-            const what = request[0] === Command.ReadMemory ? `read ${request[5]}`
-                : request[0] === Command.ProgramControl ? ({ [Segment.Erase]: 'erase', [Segment.Write]: 'write' }[request[1]!] ?? 'control') : 'other';
-            const how = fault(what, sent.filter((s) => s.what === what).length) ?? {};
-            sent.push({ what, at: performance.now() });
-            if (how.lost) return;
-            const heard = put(performance.now(), bytes);
-            const answer = buildDs2Frame(DME_DS2_ADDRESS, dme.respond(request));
-            if (!how.unanswered) free = put(Math.max(heard, free) + (how.thinksMs ?? 53), answer);
-        },
+        async write(bytes) { heard(bytes); },
         async read(count, timeoutMs) {
             const last = coming[count - 1];
             const wait = last ? last.at - performance.now() : Infinity;
@@ -64,7 +71,26 @@ function dmeOnALine(fault: (what: string, nth: number) => Fault | undefined) {
         },
         async drain() { coming = coming.filter((c) => c.at > performance.now()); },
     };
-    return { session: new Ds2Session(transport), sent, image };
+    /** The same DME behind the USB cable: what has arrived is handed over a packet at a time. */
+    const overUsb = async (): Promise<Ds2Session> => {
+        const device = new (class extends FakeFtdiDevice {
+            override async transferOut(endpoint: number, data: ArrayBufferView | ArrayBufferLike) {
+                heard(Uint8Array.from(data as Uint8Array));
+                return super.transferOut(endpoint, data);
+            }
+            override async transferIn(endpoint: number, length: number) {
+                const here = coming.filter((c) => c.at <= performance.now());
+                coming = coming.filter((c) => c.at > performance.now());
+                if (here.length) this.deliver(here.map((c) => c.byte));
+                return super.transferIn(endpoint, length);
+            }
+        })();
+        const cable = new UsbDmeCable(new FakeFtdiBus(device));
+        await timed(cable.connect());
+        Object.defineProperty(cable, 'simulated', { value: true });
+        return new Ds2Session(cable);
+    };
+    return { session: new Ds2Session(transport), overUsb, sent, image };
 }
 const names = (sent: readonly { what: string }[]): string[] => sent.map((s) => s.what);
 
@@ -145,6 +171,35 @@ describe('a request that never reached the line', () => {
         await expect(timed(withSimulatedEcu(() => session.eraseWindow(CALIBRATION)))).rejects.toThrow(/echo: no reply within 2000 ms/);
         expect(performance.now() - from).toBeLessThan(2100);
         expect(names(sent)).toEqual(['erase']);
+    });
+});
+
+describe('a cable or a computer that stood still for a while', () => {
+    // The DME heard the request. Its echo and its answer come later, all at once, and fit the next telegram.
+    const STALLS = [1900, 2100, 2350, 2600, 3500, 5000, 8000, 12000];
+
+    it.each(STALLS)('does not leave a read behind for the write after it: %i ms', async (stalledMs) => {
+        const { overUsb, sent, image } = dmeOnALine((what, nth) => (what === 'read 72' && nth === 0 ? { stalledMs } : undefined));
+        const session = await overUsb();
+        expect([...await timed(session.readChunk(0, CALIBRATION + 0x100, 72))]).toEqual([...image.subarray(0x88100, 0x88100 + 72)]);
+        await timed(withSimulatedEcu(async () => {
+            await session.eraseWindow(CALIBRATION);
+            await session.writeChunk(CALIBRATION, Uint8Array.of(1, 2, 3, 4));
+        }));
+        expect(names(sent).filter((what) => what === 'erase' || what === 'write')).toEqual(['erase', 'write']);
+        expect([...image.subarray(0x88000, 0x88004)]).toEqual([1, 2, 3, 4]);
+    });
+
+    it.each(STALLS)('writes once, and the next write has its own answer: %i ms', async (stalledMs) => {
+        const { overUsb, sent, image } = dmeOnALine((what, nth) => (what === 'write' && nth === 0 ? { stalledMs } : undefined));
+        const session = await overUsb();
+        await timed(withSimulatedEcu(async () => {
+            await session.eraseWindow(CALIBRATION);
+            await session.writeChunk(CALIBRATION, Uint8Array.of(1, 2, 3, 4));
+            await session.writeChunk(CALIBRATION + 4, Uint8Array.of(5, 6, 7, 8));
+        }));
+        expect(names(sent).filter((what) => what === 'write')).toHaveLength(2);
+        expect([...image.subarray(0x88000, 0x88008)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     });
 });
 

@@ -60,10 +60,18 @@ export function markerFor(open: readonly Uint8Array[]): Uint8Array | null {
 }
 
 /**
+ * One of this tool's own requests, back from the line too late to be taken as its echo. The DME's address is
+ * the same in both directions, so the first byte is all that tells the two apart: every command is below
+ * 0xA0, every status is not.
+ */
+export const isOwnRequest = (body: Uint8Array): boolean => body[0]! < Ds2Status.Ack;
+
+/**
  * What an answer is to a request. "Unrelated" only decides whether it closes the request: an intact answer
  * that comes when nothing else is open still reaches the caller, who says what is wrong with it.
  */
 function judge(request: Uint8Array, { body }: Frame): Judgement {
+    if (isOwnRequest(body)) return 'unrelated';
     if (body[0] === Ds2Status.Busy) return 'ask-again';
     if (body[0] !== Ds2Status.Ack) return 'declined';
     const length = body.length - 1;

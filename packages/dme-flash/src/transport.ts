@@ -27,7 +27,7 @@ import {
     DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, toHex, type Ds2Response,
 } from './ported/ds2-tool/ds2';
 import { asCable, isUnplugged, type DmeCable } from './dmeCable';
-import { DS2_FRAMING, dmeAt, markerFor } from './dmePeer';
+import { DS2_FRAMING, dmeAt, isOwnRequest, markerFor } from './dmePeer';
 import { classifyEchoMismatch, type EchoMismatchAnalysis } from './echoMismatch';
 import { assertHardwareWriteUnlocked, tierForAddress, type WriteTier } from './writeLock';
 import { Command, writeNibbleAllowed, eraseNibbleAllowed } from './telegrams';
@@ -192,6 +192,28 @@ const changesTheDme = (data: Uint8Array): boolean => data[0] === Command.Program
 
 const defaultDelay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * When to stop asking a marker. A line that was silent and then says something wrong has just come back: what
+ * piled up arrives first. That failure is let off, once, or a line that stood still for as long as the tries
+ * last would be given up on in the moment it works again.
+ */
+class Patience {
+    private failed = 0;
+    private silent = false;
+    private letOff = false;
+
+    /** Takes in a failure. True when it was the last of so many tries. */
+    over(error: unknown, tries: number): boolean {
+        const silent = error instanceof Ds2LinkError && error.kind === 'timeout';
+        if (this.silent && !silent && !this.letOff) this.letOff = true;
+        else this.failed++;
+        this.silent = silent;
+        return this.failed >= tries;
+    }
+
+    heard(): void { this.failed = 0; }
+}
+
 export class Ds2Link {
     private readonly address: number;
     private readonly delay: (ms: number) => Promise<void>;
@@ -218,8 +240,14 @@ export class Ds2Link {
 
     /** An exchange failed and the line was not cleared since. */
     private unclear = false;
-    /** An intact answer was not the one asked for. Nothing says what else is on its way. */
+    /** Something may be on its way that Mate's books do not hold. Only the answer to a marker ends that. */
     private doubtful = false;
+    /**
+     * What went out without coming back as an echo, newest last. Mate takes it for never sent, and mostly
+     * that is so. Where the cable or the computer stood still, it did reach the DME: its echo and its answer
+     * come later, and would be taken for those of the next telegram.
+     */
+    private unreturned: Uint8Array[] = [];
     /** The last read that failed never went out: the marker in front of it had no answer. */
     private heldBack = false;
 
@@ -303,13 +331,14 @@ export class Ds2Link {
      * repeated, and each has a read's time, not this telegram's. The telegram has not left while that goes on.
      */
     private async sendOnce(data: Uint8Array, timeoutMs: number): Promise<Ds2Response> {
-        for (let attempt = 1; this.link.openRequests(this.dme.marked) > 0; attempt++) {
+        const patience = new Patience();
+        for (let attempt = 1; this.doubtful || this.link.openRequests(this.dme.marked) > 0; attempt++) {
             try {
                 await this.askMarker(data, TIMEOUTS.response);
             } catch (error) {
                 const over = !(error instanceof Ds2LinkError) || error.kind === 'unplugged' || error.kind === 'refused-by-write-lock';
-                if (over || attempt === READ_RETRY_ATTEMPTS) throw error;
-                await this.delay(this.settleFor(attempt));
+                if (over || patience.over(error, READ_RETRY_ATTEMPTS)) throw error;
+                await this.delay(this.settleFor(Math.min(attempt, READ_RETRY_ATTEMPTS - 1)));
                 await this.resync();
             }
         }
@@ -328,13 +357,18 @@ export class Ds2Link {
     /** What the DME said after all, or the failure in this tool's words. */
     private answerIn(error: unknown, data: Uint8Array, timeoutMs: number): Ds2Response {
         if (!(error instanceof LinkError)) throw error;
+        if (error.code === 'not-returned' && error.returned === 'nothing' && error.outcome !== 'not-sent') {
+            this.doubtful = true;
+            this.unreturned = [...this.unreturned.slice(-7), data];
+        }
         // A refusal is an answer, and so is an intact one that does not fit: the caller says what is wrong.
         if (error.code === 'declined') return this.response(error.reply!);
         const received = error.received ?? new Uint8Array();
         const came = error.code === 'broken-answer' ? DS2_FRAMING.examine(received, this.address) : null;
-        if (came?.kind === 'frame') return this.response(came.frame.body);
+        if (came?.kind === 'frame' && !isOwnRequest(came.frame.body)) return this.response(came.frame.body);
 
         if (isUnplugged(this.cable)) throw new Ds2LinkError('unplugged', UNPLUGGED);
+        if (came?.kind === 'frame') throw new Ds2LinkError('malformed', 'an echo of this tool\'s own request came late, in place of an answer');
         if (came?.kind === 'broken') throw new Ds2LinkError(came.reason.includes('checksum') ? 'checksum' : 'malformed', came.reason);
         if (error.code === 'gate-closed' || error.code === 'no-permit') throw new Ds2LinkError('refused-by-write-lock', error.message);
         if (error.returned === 'other' && error.outcome !== 'not-sent') {
@@ -417,11 +451,16 @@ export class Ds2Link {
             throw new Ds2LinkError('malformed', 'programming control must not use the read retry path');
         }
         let asked = 0;
-        let unheard = 0;
+        const patience = new Patience();
         for (let attempt = 1; ; attempt++) {
             this.heldBack = false;
             try {
-                if (accept && this.doubtful) await this.dispelDoubt(data, timeoutMs);
+                if (accept && this.doubtful) {
+                    await this.alone(() => this.askMarker(data, timeoutMs)).catch((error: unknown) => {
+                        this.heldBack = true;
+                        throw error;
+                    });
+                }
                 const response = await this.alone(() => this.ask(data, timeoutMs, accept !== undefined));
                 if (!accept) return response;
                 this.doubtful = true;
@@ -433,9 +472,12 @@ export class Ds2Link {
                     || error.kind === 'concurrent-exchange' || error.kind === 'unplugged')) throw error;
                 // A try whose marker failed did not ask for the data. It counts against the tries only while
                 // nothing gets through: a DME that says nothing is given up on after as many as ever.
-                if (this.heldBack) unheard++;
-                else { asked++; unheard = 0; }
-                if (asked === attempts || unheard === attempts - 1) throw error;
+                if (this.heldBack) {
+                    if (patience.over(error, asked > 0 ? attempts - 1 : attempts)) throw error;
+                } else {
+                    patience.heard();
+                    if (++asked === attempts) throw error;
+                }
                 // Delay FIRST, then resync. The other order clears the buffer while the DME's late
                 // response is still arriving, so those bytes land in the freshly emptied buffer and
                 // desync the very attempt the clear was meant to protect.
@@ -445,16 +487,13 @@ export class Ds2Link {
         }
     }
 
-    private async dispelDoubt(next: Uint8Array, timeoutMs: number): Promise<void> {
-        await this.alone(() => this.askMarker(next, timeoutMs));
-        this.doubtful = false;
-    }
-
     /** The marker as a question of its own. Its answer says that everything asked before it is over. */
     private async askMarker(next: Uint8Array, timeoutMs: number): Promise<void> {
-        const marker = markerFor([next])!;
+        const marker = markerFor([next, ...this.unreturned])!;
         const response = await this.ask(marker, timeoutMs, true);
         if (response.data?.length !== marker[5]! + 1) throw new Ds2LinkError('malformed', 'the DME kept answering earlier requests');
+        this.doubtful = false;
+        this.unreturned = [];
     }
 
     /** One WRITE attempt. Only the session can reconcile an ambiguous result by reading flash. */
