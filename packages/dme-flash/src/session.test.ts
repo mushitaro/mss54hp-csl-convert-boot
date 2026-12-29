@@ -224,14 +224,11 @@ describe('the link', () => {
     });
 
     it('still sends read telegrams while locked', async () => {
-        const sent: Uint8Array[] = [];
+        // The echo, then a minimal ACK frame.
+        const line: number[] = [];
         const transport = {
-            write: async (b: Uint8Array) => { sent.push(b); },
-            read: async (count: number) => {
-                // Echo, then a minimal ACK frame.
-                if (sent.length && count === sent[sent.length - 1]!.length) return sent[sent.length - 1]!;
-                return buildDs2Frame(DME_DS2_ADDRESS, new Uint8Array([Ds2Status.Ack])).subarray(0, count);
-            },
+            write: async (b: Uint8Array) => { line.push(...b, ...buildDs2Frame(DME_DS2_ADDRESS, new Uint8Array([Ds2Status.Ack]))); },
+            read: async (count: number) => Uint8Array.from(line.splice(0, count)),
         };
         const link = new Ds2Link(transport, { delay: async () => {} });
         await expect(link.transceive(buildReadTelegram(0x00, 0x200000, 2), TIMEOUTS.response))

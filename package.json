@@ -6,8 +6,10 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "npm run verify:ported && vitest run",
+    "test": "npm run verify:ported && npm run verify:mate && vitest run",
     "verify:ported": "node scripts/verify-ported.mjs",
+    "verify:mate": "node scripts/verify-mate-sync.mjs",
+    "test:ui": "node scripts/ui/boot.mjs",
     "test:watch": "vitest",
     "gen:region-table": "python tools/analysis/gen_region_table.py",
     "dev": "vite --config packages/web/vite.config.ts packages/web",

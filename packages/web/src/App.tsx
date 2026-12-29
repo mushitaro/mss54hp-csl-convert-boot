@@ -34,7 +34,7 @@ import {
     compareReads, describeImageOffsets, CENSORED_RANGE,
     runCalibrationRestore, CalibrationRestoreError, inspectRestoreSource, classifyStoppedConversion,
     programSampleOffsets, STAGED_SECTOR_LENGTH,
-    type PatchedBootloader,
+    type PatchedBootloader, type UsbDmeCable,
 } from 'dme-flash';
 import { assemble } from '../../dme-flash/src/emulator/asm68k';
 import replaceSource from '../../../tools/loader/replace.s?raw';
@@ -51,7 +51,7 @@ import {
 import { t } from './copy';
 import {
     openFtdiLink, downloadBytes, downloadLog, backupFilename, logFilename,
-    UsbCancelled, LinkNotSupported, type OpenLink,
+    UsbCancelled, LinkNotSupported,
 } from './usb';
 import { linkBlock } from './platform';
 import { UploadError, uploadRun, uploadSupported } from './upload';
@@ -155,7 +155,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     const usbAvailable = blocked === null;
     const installed = useMemo(() => isInstalled(), []);
 
-    const linkRef = useRef<OpenLink | null>(null);
+    const linkRef = useRef<UsbDmeCable | null>(null);
     const sessionRef = useRef<Ds2Session | null>(null);
     /** Resolves when the operator confirms they have cycled the ignition. */
     const powerCycleRef = useRef<(() => void) | null>(null);
@@ -714,9 +714,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         try {
             const link = await openFtdiLink();
             linkRef.current = link;
-            sessionRef.current = new Ds2Session(link.transport, { onTraffic: undefined });
+            sessionRef.current = new Ds2Session(link);
             setConnected(true);
-            log(`USB link open at ${link.transport.baudRate} baud, 8E1`);
+            log(`USB link open at 9600 baud, 8E1`);
             setStep('IDENT');
         } catch (error) {
             if (error instanceof UsbCancelled) {
@@ -1563,7 +1563,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const disconnect = useCallback(async () => {
         const wasPractice = practice;
-        await linkRef.current?.close();
+        await linkRef.current?.disconnect();
         linkRef.current = null;
         sessionRef.current = null;
         setConnected(false);
@@ -1598,7 +1598,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         setEvents([wasPractice ? 'PRACTICE ended; workspace and log cleared' : 'USB link closed']);
     }, [practice]);
 
-    useEffect(() => () => { void linkRef.current?.close(); }, []);
+    useEffect(() => () => { void linkRef.current?.disconnect(); }, []);
 
     // --- SYNC (preview only) -----------------------------------------------------------------
 

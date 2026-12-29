@@ -1,18 +1,12 @@
 /**
- * A fake FTDI cable, so the real transport can be driven without one.
+ * A fake FTDI cable, so the real cable code can be driven without one.
  *
- * This simulates the **device**, not the transport. `WebUsbFtdiTransport` is the class under test
+ * This simulates the **device**, not the cable code. `UsbDmeCable` is what is under test
  * in every case that uses this: it does its own control transfers, its own packet-header stripping
  * and its own read loop, against something that behaves like an FT232R rather than against a stub
  * of itself. A mock transport would prove the app compiles; this proves the link works.
- *
- * The module header of `webUsbFtdiTransport.ts` has said "lets a fake device drive it in tests"
- * since it was written. This is that fake, and the first bug it found was a dead read loop that
- * one line fault produced and nothing ever restarted.
  */
-import type {
-    UsbDeviceLike, UsbControlSetup, UsbInResult, UsbConfigurationLike,
-} from './webUsbFtdiTransport';
+import type { UsbDeviceLike, UsbLike } from '../../mate/index';
 
 /** One bulk IN transfer's worth of bytes, or a fault instead of them. */
 type Pending =
@@ -98,7 +92,7 @@ export class FakeFtdiDevice implements UsbDeviceLike {
 
     // --- UsbDeviceLike -----------------------------------------------------------------------
 
-    get configuration(): UsbConfigurationLike | null {
+    get configuration(): NonNullable<UsbDeviceLike['configuration']> {
         return {
             interfaces: [{
                 interfaceNumber: 0,
@@ -119,19 +113,19 @@ export class FakeFtdiDevice implements UsbDeviceLike {
     async releaseInterface(): Promise<void> { this.interfaceClaimed = null; }
     async clearHalt(): Promise<void> { this.halted++; }
 
-    async controlTransferOut(setup: UsbControlSetup): Promise<{ status?: string }> {
+    async controlTransferOut(setup: Parameters<UsbDeviceLike['controlTransferOut']>[0]): Promise<{ status: 'ok' }> {
         this.controls.push({ request: setup.request, value: setup.value, index: setup.index });
         // SIO_RESET with purge (value 2) empties whatever is queued, exactly as the chip does.
         if (setup.request === 0x00 && setup.value === 2) this.queue.length = 0;
         return { status: 'ok' };
     }
 
-    async transferOut(_endpoint: number, data: Uint8Array): Promise<{ status?: string }> {
-        for (const b of data) this.written.push(b);
+    async transferOut(_endpoint: number, data: ArrayBufferView | ArrayBufferLike): Promise<{ status: 'ok' }> {
+        for (const b of data as Uint8Array) this.written.push(b);
         return { status: 'ok' };
     }
 
-    async transferIn(_endpoint: number, _length: number): Promise<UsbInResult> {
+    async transferIn(_endpoint: number, _length: number): ReturnType<UsbDeviceLike['transferIn']> {
         this.transfersIn++;
         const next = this.queue.shift();
         if (!next) {
@@ -168,4 +162,17 @@ export function multiPacket(packets: readonly (Uint8Array | number[])[]): DataVi
         out.set(data.subarray(0, PACKET_SIZE - HEADER), at + HEADER);
     });
     return new DataView(out.buffer);
+}
+
+/** The browser's side of it: one cable that was granted before, and the word that it was pulled out. */
+export class FakeFtdiBus implements UsbLike {
+    private readonly listeners = new Set<(event: { device: UsbDeviceLike }) => void>();
+
+    constructor(private readonly device: UsbDeviceLike) {}
+
+    async getDevices(): Promise<UsbDeviceLike[]> { return [this.device]; }
+    async requestDevice(): Promise<UsbDeviceLike> { return this.device; }
+    addEventListener(_type: 'disconnect', listener: (event: { device: UsbDeviceLike }) => void): void { this.listeners.add(listener); }
+    removeEventListener(_type: 'disconnect', listener: (event: { device: UsbDeviceLike }) => void): void { this.listeners.delete(listener); }
+    unplug(): void { for (const listener of this.listeners) listener({ device: this.device }); }
 }

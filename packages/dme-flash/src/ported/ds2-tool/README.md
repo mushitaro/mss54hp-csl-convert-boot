@@ -31,7 +31,6 @@ above apply to those parts.
 | `packages/dme-flash/src/telegrams.ts` | The layout of some requests, and the baud change |
 | `packages/dme-flash/src/regionMap.ts` | The largest write |
 | `packages/dme-flash/src/transport.ts` | Timeouts, the number of retries, when the line is cleared and when it is recovered |
-| `packages/dme-flash/src/webUsbFtdiTransport.ts` | Clearing and recovering as two calls, a baud change on the open handle |
 | `packages/dme-flash/src/session.ts` | When it logs in, the steps of fast entry, which answers count as done |
 | `packages/dme-flash/src/fastEntry.ts` | The method, and the refusals before the sector is erased |
 | `packages/dme-flash/src/flashSequence.ts` | The address that opens an erase session, the order of a write |

@@ -14,6 +14,7 @@
  * Two independent passes, compared byte for byte, is the difference between a file and a backup.
  */
 import { Ds2Link, Ds2LinkError, TIMEOUTS, WRITE_RETRY_ATTEMPTS, type ByteTransport, type Ds2LinkOptions } from './transport';
+import { asCable, type DmeCable } from './dmeCable';
 import { Ds2Status, statusOf, describeDs2Status, type Ds2Response } from './ported/ds2-tool/ds2';
 import {
     buildReadTelegram, buildEncodingChecksumTelegram, buildRecyclingTelegram, buildFinishTelegram,
@@ -106,10 +107,12 @@ export interface EcuSurvey {
 
 export class Ds2Session {
     private readonly link: Ds2Link;
-
     /** Kept as well as the link, because fast entry has to change the line speed under it. */
-    constructor(private readonly transport: ByteTransport, options: Ds2LinkOptions = {}) {
-        this.link = new Ds2Link(transport, options);
+    private readonly cable: DmeCable;
+
+    constructor(link: DmeCable | ByteTransport, options: Ds2LinkOptions = {}) {
+        this.cable = asCable(link);
+        this.link = new Ds2Link(this.cable, options);
     }
 
     /** Identification string, and proof the link works at all. */
@@ -210,25 +213,14 @@ export class Ds2Session {
     /** One read chunk. Returns exactly `count` bytes or throws. */
     async readChunk(segment: number, address: number, count: number): Promise<Uint8Array> {
         const response = await this.link.transceiveIdempotent(
-            buildReadTelegram(segment, address, count), TIMEOUTS.response, undefined, {
-                accept: (answer) => {
-                    const status = answer.data?.[0];
-                    const got = (answer.data?.length ?? 1) - 1;
-                    if (status === 0xa1) requireAck(answer, `read ${count} bytes at 0x${address.toString(16)}`);
-                    if (status === 0xa0 && got !== count) {
-                        throw new SessionError(
-                            `read at 0x${address.toString(16)} returned ${got} bytes, expected ${count}`);
-                    }
-                },
-                probe: (round) => {
-                    // 2 to 16 bytes, in words, and never as many as the read itself wants.
-                    let few = 2 + 2 * (round % 8);
-                    if (few === count) few = few === 16 ? 2 : few + 2;
-                    return {
-                        data: buildReadTelegram(segment, address, few),
-                        answers: (answer) => answer.data?.[0] !== 0xa0 || answer.data.length === few + 1,
-                    };
-                },
+            buildReadTelegram(segment, address, count), TIMEOUTS.response, undefined, (answer) => {
+                const status = answer.data?.[0];
+                const got = (answer.data?.length ?? 1) - 1;
+                if (status === 0xa1) requireAck(answer, `read ${count} bytes at 0x${address.toString(16)}`);
+                if (status === 0xa0 && got !== count) {
+                    throw new SessionError(
+                        `read at 0x${address.toString(16)} returned ${got} bytes, expected ${count}`);
+                }
             });
         requireAck(response, `read ${count} bytes at 0x${address.toString(16)}`);
         return (response.data ?? new Uint8Array()).subarray(1);
@@ -264,9 +256,9 @@ export class Ds2Session {
 
     /** Power loss resets both the DME's baud rate and seed/key access. Old session state is stale. */
     async resumeAfterPowerCycle(): Promise<string> {
-        await this.transport.setBaudRate?.(9600);
-        if (this.transport.hasReadError?.()) await this.transport.recoverRead?.();
-        await this.transport.drain?.();
+        if (this.cable.keepsLineOnBaudChange) await this.cable.changeBaudRate(9600);
+        if (this.cable.fault) await this.cable.resume();
+        this.cable.discard();
         const ident = await this.ident();
         if (!ident) throw new SessionError('post-cycle IDENT was empty; completion is not confirmed');
         await this.login();
@@ -412,7 +404,7 @@ export class Ds2Session {
      * job is to read, and reading slowly beats not reading.
      */
     async enterFastRead(backup: VerifiedBackup | null, onEvent?: (line: string) => void): Promise<boolean> {
-        if (!FAST_ENTRY_WRITE_ENABLED && !this.transport.simulated) {
+        if (!FAST_ENTRY_WRITE_ENABLED && !this.cable.simulated) {
             onEvent?.('FAST ENTRY disabled: censored service bytes cannot be restored; continuing at 9600');
             return false;
         }
@@ -564,20 +556,20 @@ export class Ds2Session {
         }
 
         // The switch, last, and best effort. Everything above is committed and verified.
-        if (!this.transport.setBaudRate) {
+        if (!this.cable.keepsLineOnBaudChange) {
             say('FAST ENTRY: this transport cannot change baud; reading at 9600');
             return false;
         }
         try {
             await this.link.transceive(buildBaudRateTelegram(FAST_READ_BAUD), TIMEOUTS.response);
-            await this.transport.setBaudRate(FAST_READ_BAUD);
+            await this.cable.changeBaudRate(FAST_READ_BAUD);
             await this.ident(); // proof it actually held, before a single data byte is trusted
             say(`FAST ENTRY complete: link at ${FAST_READ_BAUD}`);
             return true;
         } catch (error) {
             say(`FAST ENTRY switch did not hold (${describe(error)}); falling back to 9600`);
-            try { await this.transport.setBaudRate(9600); } catch { /* best effort */ }
-            try { await this.transport.drain?.(); } catch { /* best effort */ }
+            try { await this.cable.changeBaudRate(9600); } catch { /* best effort */ }
+            this.cable.discard();
             return false;
         }
     }
