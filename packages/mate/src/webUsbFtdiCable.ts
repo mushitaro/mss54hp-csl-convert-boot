@@ -61,6 +61,30 @@ export class WebUsbFtdiCable implements CablePort {
         // Closing the chooser rejects with NotFoundError. It passes through: the app says "cancelled".
         const device = known ?? (await usb.requestDevice({ filters: [{ vendorId: FTDI_VENDOR_ID }] }));
 
+        await this.openDevice(device);
+    }
+
+    async reopen(): Promise<void> {
+        const usb = this.options.usb ?? browserUsb();
+        if (!this.device || !usb) throw new CableError('not-connected', 'The cable is not connected.');
+        const old = this.device;
+        await this.stopReceiving();
+        await old.releaseInterface(this.route.interfaceNumber).catch(() => {});
+        await old.close().catch(() => {});
+        // A cable that was plugged in again is a new device to the browser. It lists only those the
+        // person allowed before.
+        const device = (await usb.getDevices()).find((d) => d.vendorId === FTDI_VENDOR_ID);
+        if (!device) throw new CableError('not-connected', 'The browser does not offer the cable.');
+        try {
+            await this.openDevice(device);
+        } catch (e) {
+            // Still "connected" in the sense that `reopen` may be tried again.
+            this.device = old;
+            throw e;
+        }
+    }
+
+    private async openDevice(device: UsbDeviceLike): Promise<void> {
         if (!usesThreeMegahertzClock(device.deviceVersionMajor)) {
             throw new CableError(
                 'unsupported-cable',

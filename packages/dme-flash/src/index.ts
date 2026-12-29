@@ -6,6 +6,7 @@
  *
  *   pure knowledge      regionMap, imageLayout, paband, calibrationImage, bootloaderImage
  *   pure construction   variant, blLoader, flashSequence, blReplace, telegrams, seedKey, ds2
+ *   reading             dmeReads, readSession       (Mate's link and the ds2-next telegrams)
  *   execution           transport, session          (injectable; a mock DME stands in for a car)
  *   hardware            webUsbFtdiTransport         (driven in tests by fakeUsbDevice)
  *
@@ -52,7 +53,11 @@ export * from './seedKey';
 
 // --- execution ------------------------------------------------------------------------------
 export * from './transport';
+export {
+    DmeReads, type MemoryPiece, type FullBackupProgress, type FullBackup, type BootloaderReport, type EcuSurvey,
+} from './dmeReads';
 export * from './session';
+export * from './readSession';
 export * from './mockDme';
 export * from './practiceEcu';
 export * from './webUsbFtdiTransport';

@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "npm run mate:verify && vitest run",
+    "test": "npm run vendor:verify && npm run ported:verify && vitest run",
     "test:watch": "vitest",
     "gen:region-table": "python tools/analysis/gen_region_table.py",
     "dev": "vite --config packages/web/vite.config.ts packages/web",
@@ -19,7 +19,8 @@
     "db:migrate:local": "npx wrangler d1 migrations apply mss54hp-boot-runs --local",
     "db:migrate:remote": "npx wrangler d1 migrations apply mss54hp-boot-runs --remote",
     "runs": "npx wrangler d1 execute mss54hp-boot-runs --remote --command \"SELECT id, owner, created_at, ident, verified, differing_count, censored_blank, logged_in, elapsed_seconds FROM runs ORDER BY created_at DESC LIMIT 20\"",
-    "mate:verify": "node scripts/verify-mate-sync.mjs",
+    "vendor:verify": "node scripts/vendor.mjs",
+    "ported:verify": "node scripts/check-ported-code.mjs",
     "gate:verify": "node scripts/gate-verify.mjs --functions functions --client packages/web/src/owner-sync.ts",
     "check:public": "node scripts/check-public-tree.mjs",
     "hooks:install": "git config core.hooksPath .githooks"

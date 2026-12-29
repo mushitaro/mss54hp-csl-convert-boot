@@ -22,6 +22,7 @@
 import { DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, Ds2Status } from './ds2';
 import { Command, LinearReadSegment } from './telegrams';
 import { SEED_RESPONSE_LENGTH, calculateKey } from './seedKey';
+import { simulatedCable } from './simulatedCable';
 import type { ByteTransport } from './transport';
 
 /** Nibble to physical flash base, recovered from the firmware's own dispatch table. */
@@ -169,37 +170,40 @@ export class MockDme {
      * A ByteTransport that speaks to this mock, echoing like a real K-line.
      *
      * Bytes written are queued straight back as the echo, then the reply is appended - which is
-     * exactly the order a K+DCAN interface delivers them in.
+     * exactly the order a K+DCAN interface delivers them in. `pace` runs before each request.
      */
-    transport(): ByteTransport {
-        let buffer: number[] = [];
+    transport(pace?: () => Promise<void>): ByteTransport {
+        const buffer: number[] = [];
+        const write = async (bytes: Uint8Array): Promise<void> => {
+            await pace?.();
+            this.exchanges++;
+            const fault = this.options.failExchange?.(this.exchanges);
+
+            // The echo comes back regardless of what the ECU then does.
+            buffer.push(...bytes);
+            if (fault === 'silence') return;
+
+            const parsed = parseDs2Frame(bytes);
+            if (!parsed.ok || !parsed.data) return;
+            const reply = buildDs2Frame(DME_DS2_ADDRESS, this.respond(parsed.data));
+            if (fault === 'corrupt') {
+                const broken = Uint8Array.from(reply);
+                broken[broken.length - 1] = (broken[broken.length - 1] ?? 0) ^ 0xff;
+                buffer.push(...broken);
+                return;
+            }
+            buffer.push(...reply);
+        };
         return {
-            write: async (bytes: Uint8Array) => {
-                this.exchanges++;
-                const fault = this.options.failExchange?.(this.exchanges);
-
-                // The echo comes back regardless of what the ECU then does.
-                buffer.push(...bytes);
-                if (fault === 'silence') return;
-
-                const parsed = parseDs2Frame(bytes);
-                if (!parsed.ok || !parsed.data) return;
-                const reply = buildDs2Frame(DME_DS2_ADDRESS, this.respond(parsed.data));
-                if (fault === 'corrupt') {
-                    const broken = Uint8Array.from(reply);
-                    broken[broken.length - 1] = (broken[broken.length - 1] ?? 0) ^ 0xff;
-                    buffer.push(...broken);
-                    return;
-                }
-                buffer.push(...reply);
-            },
+            write,
+            cable: simulatedCable(write, buffer),
             read: async (count: number) => {
                 if (buffer.length < count) {
                     throw new Error(`mock DME has ${buffer.length} bytes buffered, ${count} requested`);
                 }
                 return Uint8Array.from(buffer.splice(0, count));
             },
-            drain: async () => { buffer = []; },
+            drain: async () => { buffer.length = 0; },
         };
     }
 }

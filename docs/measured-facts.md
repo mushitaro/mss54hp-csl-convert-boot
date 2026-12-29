@@ -313,6 +313,8 @@ packages/dme-flash/src/
   ds2.ts                     DS2 フレーミング [0x12][len][data][xor]
   telegrams.ts               各コマンドのバイト列 + ニブル二重ガード (消去/書込で別リスト)
   seedKey.ts                 cmd 0x90 の seed/key (cmd 0x91 はボーレートであってログインではない)
+  dmeReads.ts                何をどの順に読むか (IDENT・BACKUP・サービスブロック)
+  readSession.ts             読むだけの作業。Mate のリンクと ds2-next の電文 (docs/link.md)
   fullSpaceRead.ts           seg 0x05/0x0C で SA0/SA1/SA2 を含む全 512 KiB を読む
   bootloaderImage.ts         SA0 抽出・CRC-16/ARC・M3<->CSL パッチ・純正ダンプとの照合
   blLoader.ts                staged パラメータセクタの組立 (マジックは必ず最後尾)

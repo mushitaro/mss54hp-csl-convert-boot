@@ -24,6 +24,8 @@ import {
 import { assertHardwareWriteUnlocked, tierForAddress, type WriteTier } from './writeLock';
 import { Command, writeNibbleAllowed, eraseNibbleAllowed } from './telegrams';
 import { Segment, resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
+import type { CablePort } from '../../mate/src/port.ts';
+import { takeWire } from './wireInUse';
 
 /** Bytes in, bytes out. Implemented by Web Serial, by a mock, or by anything else. */
 export interface ByteTransport {
@@ -77,6 +79,8 @@ export interface ByteTransport {
      * `HARDWARE_WRITE_ENABLED` is false - see `writeLock.ts`.
      */
     readonly simulated?: true;
+    /** The same line as Mate's link wants it. `ReadSession` reads through this. */
+    readonly cable?: CablePort;
 }
 
 export type Ds2ErrorKind =
@@ -204,7 +208,9 @@ export class Ds2Link {
     async transceive(data: Uint8Array, timeoutMs: number = TIMEOUTS.response): Promise<Ds2Response> {
         data = data.slice();
         this.guardWriteLock(data);
-        if (this.exchanging) {
+        // `ReadSession` may have the line as well; it is asked in the same breath.
+        const release = this.exchanging ? null : takeWire(this.transport, this);
+        if (!release) {
             // Refused rather than queued. A caller that reaches here has a sequencing bug, and
             // queueing would hide it behind an intermittent one - the frames would come out in
             // whatever order the microtasks resolved, which is not an order anyone chose.
@@ -216,6 +222,7 @@ export class Ds2Link {
             return await this.exchange(data, timeoutMs);
         } finally {
             this.exchanging = false;
+            release();
         }
     }
 

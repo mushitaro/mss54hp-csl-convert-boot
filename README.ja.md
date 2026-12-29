@@ -4,7 +4,7 @@
 [English](README.md) | 日本語
 <!-- END:readme-switch -->
 
-<!-- readme: reviewed 0.1.0, english 02872923b97e -->
+<!-- readme: reviewed 0.1.0, english c9cf74172a18 -->
 
 BMW E46 M3 の DME（MSS54HP）を OBD から丸ごと読み出してバックアップします。標準の DME を、ベンチの書き込み器を使わず OBD だけで CSL 相当（プログラム `0401`）に変換することを目指しています。この版では、実機への書き込みは施錠しています。TSUNAGI///M の MIGRATION のツールです。
 
@@ -58,7 +58,8 @@ MOROMI を仕込んだ方は、サインインすると、加えて：
 
 ## 仕組み
 
-- `packages/dme-flash`：DS2 のリンク、region table、バックアップ、書き込む内容の組み立て、ブートローダの置換、較正の書き戻し、書き込みのロック、そして BMW 自身のスタブが走る CPU32 ＋ Am29F400BB のエミュレータ。
+- `packages/mate` と `packages/ds2-next`：ケーブルとリンク、DME を読む電文の写し。IDENT と BACKUP はここを通ります（[docs/link.md](docs/link.md)）。
+- `packages/dme-flash`：書く工程の DS2 のリンク、region table、バックアップ、書き込む内容の組み立て、ブートローダの置換、較正の書き戻し、書き込みのロック、そして BMW 自身のスタブが走る CPU32 ＋ Am29F400BB のエミュレータ。
 - `packages/web`：ウィザード一枚（Vite + React）。`App.tsx` はハブを状態から導き、書き込みの経路は一つ。文言は二言語とも `copy.ts`、家族共通の文は `acwCopy.ts`。
 - `packages/web/src/ownerApi.ts`：API への唯一の経路。`functions/`：ゲート（tsunagi-m3 の正本のバイト単位の写し）、持ち主にだけ出すファイル、API。問い合わせは全部、持ち主で絞ります。
 - `tools/loader`：プローブと置換のローダ（アセンブリ）。`tools/analysis`：逆アセンブルと独立の検査。

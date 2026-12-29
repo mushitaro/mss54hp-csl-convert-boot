@@ -93,6 +93,20 @@ export class WebSerialCable implements CablePort {
         this.startReading(port.readable);
     }
 
+    async reopen(): Promise<void> {
+        const port = this.port;
+        if (!port) throw notConnected();
+        await this.releaseStreams();
+        // Whatever is left of the old connection has to go before the port opens again.
+        await port.close().catch(() => {});
+        try {
+            await this.openPort(port);
+        } catch (e) {
+            await port.close().catch(() => {});
+            throw new CableError('not-connected', `The cable did not open again: ${asError(e).message}`, e);
+        }
+    }
+
     async changeBaudRate(baudRate: number): Promise<void> {
         const port = this.port;
         if (!port) throw notConnected();

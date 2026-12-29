@@ -58,7 +58,8 @@ With MOROMI, signed in, also:
 
 ## How it works
 
-- `packages/dme-flash`: the DS2 link, the region table, backups, the image builder, the bootloader replacement, the calibration restore, the write lock, and a CPU32 + Am29F400BB emulator that BMW's own stubs run on.
+- `packages/mate` and `packages/ds2-next`: copies of the cable and link, and of the telegrams that read a DME. IDENT and BACKUP go through them ([docs/link.md](docs/link.md)).
+- `packages/dme-flash`: the DS2 link of the writing stages, the region table, backups, the image builder, the bootloader replacement, the calibration restore, the write lock, and a CPU32 + Am29F400BB emulator that BMW's own stubs run on.
 - `packages/web`: one wizard (Vite + React). `App.tsx` derives the hub from state and has one write path; `copy.ts` holds every sentence in both languages, and `acwCopy.ts` the family's.
 - `packages/web/src/ownerApi.ts`: the one way to the API. `functions/`: the gate (a copy of tsunagi-m3's, byte for byte), the files that are for owners only, and the API; every query is by owner.
 - `tools/loader`: the probe and the replacement loader, in assembly. `tools/analysis`: the disassembly and independent checks.

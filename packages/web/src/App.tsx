@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PlugZap, Fingerprint, HardDriveDownload, ShieldCheck, ArrowRight, Flame, Check, RotateCcw } from 'lucide-react';
 import {
-    Ds2Session, WriteLockedError, HARDWARE_WRITE_ENABLED, FAST_ENTRY_WRITE_ENABLED,
+    Ds2Session, ReadSession, WriteLockedError, HARDWARE_WRITE_ENABLED, FAST_ENTRY_WRITE_ENABLED,
     FAST_READ_BAUD, buildPreservationPlan, serviceBlockMatches, planBytes,
     estimateRead, patchToCsl, extractSa0, assertLoaderCodeIsStageable, buildStagedSector,
     referenceCslSa0,
@@ -156,7 +156,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     const installed = useMemo(() => isInstalled(), []);
 
     const linkRef = useRef<OpenLink | null>(null);
+    /** For the stages that write, and FAST ENTRY. Everything that only reads goes through `readerRef`. */
     const sessionRef = useRef<Ds2Session | null>(null);
+    const readerRef = useRef<ReadSession | null>(null);
     /** Resolves when the operator confirms they have cycled the ignition. */
     const powerCycleRef = useRef<(() => void) | null>(null);
     /** The simulated ECU, in practice only - so its reset handler can be run on a power cycle. */
@@ -715,6 +717,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             const link = await openFtdiLink();
             linkRef.current = link;
             sessionRef.current = new Ds2Session(link.transport, { onTraffic: undefined });
+            readerRef.current = new ReadSession(link.transport);
             setConnected(true);
             log(`USB link open at ${link.transport.baudRate} baud, 8E1`);
             setStep('IDENT');
@@ -740,7 +743,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     }, [c, log, report]);
 
     /**
-     * Enter practice: the same session class, pointed at a simulated DME.
+     * Enter practice: the same session classes, pointed at a simulated DME.
      *
      * Nothing about the flow is special-cased downstream. The framing, the login, the addressing,
      * the two-pass comparison and every refusal are the production paths - only the bytes on the
@@ -754,6 +757,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
         const { transport, dme } = practiceProgrammingTransport(practiceEcuImage());
         practiceDmeRef.current = dme;
         sessionRef.current = new Ds2Session(transport);
+        readerRef.current = new ReadSession(transport);
         linkRef.current = null;
         setPractice(true);
         setConnected(true);
@@ -763,15 +767,15 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
     }, [log]);
 
     const identify = useCallback(async () => {
-        const session = sessionRef.current;
-        if (!session) return;
+        const reader = readerRef.current;
+        if (!reader) return;
         setNotice(null);
         setBusy({ phase: 'IDENT', done: 0, total: 3 });
         try {
-            // The sequence lives in `Ds2Session.survey` - it is knowledge about what can be asked
+            // The sequence lives in `DmeReads.survey` - it is knowledge about what can be asked
             // of a DME without changing it, not about this screen, and putting it there is what
             // makes the login-refused path testable rather than only clickable.
-            const found = await session.survey((done, total) =>
+            const found = await reader.survey((done, total) =>
                 setBusy({ phase: 'IDENT', done, total }));
 
             log(`IDENT ${found.ident}`);
@@ -831,7 +835,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const runBackup = useCallback(async (boost = false) => {
         const session = sessionRef.current;
-        if (!session) return;
+        const reader = readerRef.current;
+        if (!session || !reader) return;
 
         if (backupMode === 'load' && !boost) {
             document.getElementById('load-backup')?.click();
@@ -864,7 +869,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
                     : { kind: 'warn', text: c.speedFellBack });
             }
 
-            const result = await session.fullBackup((p) => {
+            // After FAST ENTRY the read stays with the session that changed the speed.
+            const result = await (boost ? session : reader).fullBackup((p) => {
                 const base = (p.pass - 1) * FULL_IMAGE_LENGTH + (p.processor === 'slave' ? p.totalBytes : 0);
                 showProgress({
                     phase: `BACKUP PASS ${p.pass}`,
@@ -946,9 +952,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      * thirteen minutes: the wrong car should be caught before committing to the full read.
      */
     const verifyAgainstFile = useCallback(async () => {
-        const session = sessionRef.current;
+        const reader = readerRef.current;
         const loaded = backup;
-        if (!session || !loaded) return;
+        if (!reader || !loaded) return;
 
         setNotice({ kind: 'info', text: c.backupPreCheck });
         setWentHidden(false);
@@ -958,9 +964,9 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             // Same reason as `fullBackup`: the linear segments need the access bit, and it lapses
             // while the operator is picking a file. Both read paths refresh it, because the one
             // that did not is the one that failed on a car.
-            await session.ensureAccess();
+            await reader.ensureAccess();
 
-            const block = await session.readServiceBlock('master');
+            const block = await reader.readServiceBlock('master');
             const provenance = serviceBlockMatches(loaded, block, 'master');
             log(`SERVICE BLOCK ${provenance.reason}`);
             if (!provenance.same) {
@@ -974,7 +980,7 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
             const live = new Uint8Array(FULL_IMAGE_LENGTH).fill(0xff);
             let read = 0;
             for (const plan of planWholeDmeRead()) {
-                const bytes = await session.runPlan(plan, (n) =>
+                const bytes = await reader.runPlan(plan, (n) =>
                     showProgress({ phase: c.backupVerifying, done: read + n, total: FULL_IMAGE_LENGTH }));
                 live.set(bytes, processorImageBase(plan.processor));
                 read += bytes.length;
@@ -1563,6 +1569,8 @@ export default function App({ onUpdateAvailable }: AppProps = {}) {
      */
     const disconnect = useCallback(async () => {
         const wasPractice = practice;
+        readerRef.current?.close();
+        readerRef.current = null;
         await linkRef.current?.close();
         linkRef.current = null;
         sessionRef.current = null;

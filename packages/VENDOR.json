@@ -1,23 +1,56 @@
 {
-  "//": "Written by scripts/verify-mate-sync.mjs --update. Change the other repository, not the copy.",
+  "//": "Written by scripts/vendor.mjs --update. Change the other repository, not the copy.",
   "mate": {
-    "repository": "https://github.com/mushitaro/mate-tsunagi",
-    "commit": "3b12196d5d560b25a48efb10b4be56fc2a154fa1",
+    "repository": "private, the same author",
+    "folder": ".",
+    "commit": "b8fca2bda63d45db4745f0a85a976085b6117347",
     "files": {
       "LICENSE": "5581ed4fbc7fefd4a7e1e2f302405c217a6d6d5c445592daa9e797561272baa4",
-      "PROVENANCE.md": "0b77649077ce938e6c3aa01b873ccdfb13d8f39572c879fb35320425f721b468",
+      "PROVENANCE.md": "fca15e0fd2d6d802bae8f6930dce2ddd45fb91704d1d938341e45dffd2c6f1f6",
       "src/browserSerial.ts": "41268bba45ee9b1aee44771739581515fe34f2f69d5dc69256524cedd64166bb",
       "src/browserUsb.ts": "98ca0a42e3b0147b68f329706c5a9c60337f31a17aa9ac4f46e1e80fbbff5ab8",
       "src/chooseCable.test.ts": "ad79e6374bb66e146de208d9765c622fa1bf979606434b9ba1a67cb2e0d8a481",
       "src/chooseCable.ts": "64f8bf2a4fe485318a9443b85f2f8b38dcee7a45bccacd0559a14d8171934b33",
       "src/ftdiChip.ts": "40a4ed1743fa6fcece4854105b7d161b87a56051c4176127692fdbb3727b7024",
-      "src/inbox.ts": "77500033ec429dab5808a27733e1913befe6aa36ba3e42a102a630d3ce3f9279",
-      "src/index.ts": "ca2eb9d5b64484d3c4ae2a6e9bb17f0f6fa1d458eabf2aac95db2722e2b9713f",
-      "src/port.ts": "736201d93f53a9fc3460c1ef68c090d28fdc63292b25f18436aa0eac47480ecb",
+      "src/gate.ts": "129dce0313ad012a9faf2ed8735b8122a07d51aaa83f5dec88e7bfcc6236c218",
+      "src/inbox.ts": "f4ca450e1b62b64bb982586768aa8d2e15e49d1c8c2f6aa8ed774a4831e48669",
+      "src/index.ts": "331584bf314f95acfb2304753b3a07c79bf994008399959dafbfbd4931e749c4",
+      "src/link.ts": "2803de74ee702fc9f916eb3ba750041dbd726d038f24c193137429e9271b5711",
+      "src/linkError.ts": "737c550ba8de09783850f0bcf1aed427d0bf8dbc7f9ea23703c3d4a07404a8f2",
+      "src/meter.ts": "5378302fa7d7522d030b05e302a377f7cafe9df56ed2e845facf7aafffc2fcea",
+      "src/pace.ts": "f6df2f935e54fdacde2ad161a579529b867eaa44bbf8be4cb1d327dc3a294b45",
+      "src/peer.ts": "3a1cddcc941c3789cdfedbf12150f4d6d16fbaf99e0f72d427999105a634a511",
+      "src/port.ts": "8d983aea35a1325289443af0bc60de91702a83f7db2ce3b800aa235ab7f3a534",
+      "src/rota.ts": "3240feb6910bde9503fb31a622f8d982f6c90fbf6d32dc43b86c3f5e37d2d86a",
+      "src/survey.ts": "77a71a316c6f66a5f53ec3fae686233da329e01004410d17c8194827391d0057",
       "src/webSerialCable.test.ts": "8685e5a98f823731afdc27faa589dba1e2b8c9a6dfa1e2fa0cbd180799612455",
-      "src/webSerialCable.ts": "018056725f325af8f8507cd1f5d05db2c133f23d1a7694cd412e44a09a928143",
+      "src/webSerialCable.ts": "c0544590be0c7b76b2d61a8f4f1f95155b844a62d866ee9f8781b532997dd35d",
       "src/webUsbFtdiCable.test.ts": "3f9f0785f8544e06d1f84e1e01d69d01b015fa89730243a1e8ed999752b29d3c",
-      "src/webUsbFtdiCable.ts": "b1bafcfbc3c41ef0493bfe9b6fda7f478c268dd76a5a5bb453619f5d485de199"
+      "src/webUsbFtdiCable.ts": "96c1748c3f6d6fde24fd438366e273fcb41d623dc501cbe6b60e5162ecb49222",
+      "src/wire.ts": "256204530a77e22d8c7dcb1b4960fb42ffff27eec3cf2fc86b216bbaf99b3d6d",
+      "src/writeRun.ts": "b76064d938ea114f2ab6e39b59683bc0c176767a3514b4f6711d6de78c50b422"
+    }
+  },
+  "ds2-next": {
+    "repository": "private, the same author",
+    "folder": "ds2-next",
+    "commit": "7fc85ff96c85514b1c16017703205c92f3c74a71",
+    "files": {
+      "src/ds2/bytes.ts": "8edeca67bdfa63ea6d88cc3817e68fddc33ee5d3c58aa40933bff531130c78c0",
+      "src/ds2/framing.ts": "d25c216e9ad059a4f63686275de4f578a54ad0764e0f4720b7434d683595251c",
+      "src/ds2/login.ts": "ac6ace2d1f5493bf4b4a715f77d373a926ffde23ce6a4dc03c74d8cd51f4b6d1",
+      "src/ds2/peer.ts": "a81748689e2fb8f59aea0b6c11252499c747c561604778d4a7cd64e2786bd470",
+      "src/ds2/read.ts": "7d25f020c504a6f8303bf480d527b9eea48e89586da8585c7ef4f6730ea58dfa",
+      "src/ds2/requests.ts": "8d96bfb25d80931a9cd5baa96e944a6d6d52e108919b65afaa6ce1ad4a30552b",
+      "src/ds2/user-info.ts": "15f08c9f63873c5b630504a4257d091821df93a1f1b06beb9d728def398689b6",
+      "src/failure.ts": "61a17e161c439af05c6e6a4421e46ad3450ea5a45b08e6650f17ff61b646422f",
+      "src/mss54/answers.ts": "6624efe65e5a5316db5ef63a89c576176bf924f48d66831d323decb49cba8c34",
+      "src/mss54/faults.ts": "f62571f230d2b1b573102df5e4b1f84afbf1ab3f02b5540c977dbd4464c42383",
+      "src/mss54/peer.ts": "acd642fcceb5c5fb5b35af44d511325b12b1ad8039a036316774fa36f5dd248c",
+      "src/mss54/read.ts": "e891895657ac089c924d1bb1a80151c7c1d78e485dd268302bf076de56d707a6",
+      "src/mss54/references.ts": "825d89ea19691c1d522ae911c25933f3b027a276d9408fe5662028b15a0d3067",
+      "src/mss54/user-info.ts": "4b8fb3bf9dd14b07a71ee950f40d7dde6affd99df5cd3c7f657052d7b8545f2b",
+      "src/peer.ts": "b42ebd5dcaef6bfeab855aef134c94064185889daf37f1cc1b30c732da1a709f"
     }
   }
 }

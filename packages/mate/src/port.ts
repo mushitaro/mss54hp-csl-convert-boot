@@ -30,6 +30,13 @@ export interface CablePort {
     /** Clears `fault` and starts receiving again, after leaving the line quiet for `quietMs`. */
     resume(quietMs?: number): Promise<void>;
 
+    /**
+     * Opens the cable the person chose before, after it went away. It never shows a chooser, so it
+     * needs no click; it rejects when the browser no longer offers that cable. Absent on a port that
+     * cannot do this.
+     */
+    reopen?(): Promise<void>;
+
     /** Changes the baud rate. See `keepsLineOnBaudChange` before doing this mid-conversation. */
     changeBaudRate(baudRate: number): Promise<void>;
     /**

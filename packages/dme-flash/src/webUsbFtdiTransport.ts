@@ -41,7 +41,7 @@ export { FTDI_VENDOR_ID, type UsbDeviceLike };
  * popcount, and both `0x12` and `0xA0` qualify, so nothing would ever be received. DTR and RTS are low:
  * some K+DCAN cables gate the K-line transceiver with them.
  */
-const DS2_LINE: LineSettings = {
+export const DS2_LINE: LineSettings = {
     baudRate: 9600, dataBits: 8, parity: 'even', stopBits: 1, dtr: false, rts: false,
 };
 
@@ -60,7 +60,8 @@ export class FtdiLineError extends Error {
 }
 
 export class WebUsbFtdiTransport implements ByteTransport {
-    private readonly cable: WebUsbFtdiCable;
+    /** Also what `ReadSession` reads through. Opening, closing and the speed stay with this class. */
+    readonly cable: WebUsbFtdiCable;
     private isOpen = false;
     private deviceGone = false;
     private baud = DS2_LINE.baudRate;
