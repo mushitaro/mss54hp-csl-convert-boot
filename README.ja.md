@@ -4,7 +4,7 @@
 [English](README.md) | 日本語
 <!-- END:readme-switch -->
 
-<!-- readme: reviewed 0.1.0, english 02872923b97e -->
+<!-- readme: reviewed 0.1.0, english 726fb72ac976 -->
 
 BMW E46 M3 の DME（MSS54HP）を OBD から丸ごと読み出してバックアップします。標準の DME を、ベンチの書き込み器を使わず OBD だけで CSL 相当（プログラム `0401`）に変換することを目指しています。この版では、実機への書き込みは施錠しています。TSUNAGI///M の MIGRATION のツールです。
 
@@ -104,4 +104,4 @@ npm run gen:region-table   # プログラムのファイルから region table �
 
 ## ライセンスとクレジット
 
-MIT（[LICENSE](LICENSE)）。SP-DATEN のファイルと CSL のブートローダは BMW のもの、Community Patch はその作者のものです。どれもこのリポジトリには無く、ACW 版はサインインした持ち主にだけ配ります（[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。CPU32 の解析は **karter16** の CSL 0401 逆アセンブルノートと照らして確かめ、DS2 のフラッシュの実装は [MSS54HP CSL CONVERT /// TUNER](https://github.com/mushitaro/mss54hp-csl-convert-tuner) に学びました。土台になった仕事は、アプリの CREDITS に記しています。
+MIT（[LICENSE](LICENSE)）。ただし **karter16** の [MSS54 DS2 Tool](https://github.com/karter16/MSS54-DS2-Tool-Public) から移植したコードは対象外です。[一つのフォルダ](packages/dme-flash/src/ported/ds2-tool/README.md)に名前を付けて置いてあり、自分のプロジェクトで使いたい方は karter16 に確認してください。SP-DATEN のファイルと CSL のブートローダは BMW のもの、Community Patch はその作者のものです。どれもこのリポジトリには無く、ACW 版はサインインした持ち主にだけ配ります（[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。CPU32 の解析は **karter16** の CSL 0401 逆アセンブルノートと照らして確かめ、DS2 のフラッシュの実装は [MSS54HP CSL CONVERT /// TUNER](https://github.com/mushitaro/mss54hp-csl-convert-tuner) に学びました。土台になった仕事は、アプリの CREDITS に記しています。

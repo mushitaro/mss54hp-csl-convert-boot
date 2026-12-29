@@ -17,13 +17,13 @@
  * car without either side knowing the difference.
  */
 import {
-    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, expectedDs2Length, toHex,
-    classifyEchoMismatch,
-    type Ds2Response, type EchoMismatchAnalysis,
-} from './ds2';
+    DME_DS2_ADDRESS, buildDs2Frame, parseDs2Frame, expectedDs2Length, toHex, type Ds2Response,
+} from './ported/ds2-tool/ds2';
+import { classifyEchoMismatch, type EchoMismatchAnalysis } from './echoMismatch';
 import { assertHardwareWriteUnlocked, tierForAddress, type WriteTier } from './writeLock';
 import { Command, writeNibbleAllowed, eraseNibbleAllowed } from './telegrams';
-import { Segment, resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { resolveFlashAddress, WRITE_CHUNK_MAX } from './regionMap';
 
 /** Bytes in, bytes out. Implemented by Web Serial, by a mock, or by anything else. */
 export interface ByteTransport {
@@ -126,6 +126,22 @@ export const TIMEOUTS = {
 /** Read retries, matching the reference tuner's `CHUNK_RETRY_ATTEMPTS`. */
 export const READ_RETRY_ATTEMPTS = 5;
 
+/** How many short reads `settle` tries. Each one that meets a late answer uses up a round. */
+const SETTLE_ROUNDS = 6;
+
+/**
+ * What a read knows about its own answer, for `transceiveIdempotent`.
+ *
+ * A memory answer does not say which address it is for. One that comes after its request was given up
+ * on is indistinguishable from the answer to the next request of the same length.
+ */
+export interface RepeatableRead {
+    /** Throws when an intact answer is not the one asked for. It is then asked for again. */
+    accept(response: Ds2Response): void;
+    /** A harmless read whose answer cannot be mistaken for the wanted one, another each time. */
+    probe(round: number): { data: Uint8Array; answers(response: Ds2Response): boolean };
+}
+
 /** Maximum attempts, with two read-backs proving an erased target before each replay. */
 export const WRITE_RETRY_ATTEMPTS = 3;
 
@@ -177,6 +193,10 @@ export class Ds2Link {
      * exchanges. What this stops is the corruption that has no other guard.
      */
     private exchanging = false;
+
+    /** A request went unanswered, so its answer may still be on its way. Outlives the failed read. */
+    private answerOwed = false;
+    private probes = 0;
 
     constructor(private readonly transport: ByteTransport, options: Ds2LinkOptions = {}) {
         this.address = options.address ?? DME_DS2_ADDRESS;
@@ -313,6 +333,7 @@ export class Ds2Link {
         data: Uint8Array,
         timeoutMs: number = TIMEOUTS.response,
         attempts = READ_RETRY_ATTEMPTS,
+        read?: RepeatableRead,
     ): Promise<Ds2Response> {
         data = data.slice();
         if (data[0] === Command.ProgramControl || data[0] === Command.Jump) {
@@ -321,11 +342,15 @@ export class Ds2Link {
         let lastError: unknown;
         for (let attempt = 1; attempt <= attempts; attempt++) {
             try {
-                return await this.transceive(data, timeoutMs);
+                if (read && this.answerOwed) await this.settle(read, timeoutMs);
+                const response = await this.transceive(data, timeoutMs);
+                read?.accept(response);
+                return response;
             } catch (error) {
                 if (error instanceof Ds2LinkError
                     && (error.kind === 'refused-by-write-lock' || error.kind === 'concurrent-exchange')) throw error;
                 lastError = error;
+                this.answerOwed = true;
                 if (attempt === attempts) break;
                 // Delay FIRST, then resync. The other order clears the buffer while the DME's late
                 // response is still arriving, so those bytes land in the freshly emptied buffer and
@@ -337,6 +362,32 @@ export class Ds2Link {
             }
         }
         throw lastError;
+    }
+
+    /**
+     * Make sure no answer to an earlier request is still coming.
+     *
+     * Once a probe has its own answer, everything asked before it has been answered: the DME answers
+     * in order. Nothing is sent unless an exchange failed.
+     */
+    private async settle(read: RepeatableRead, timeoutMs: number): Promise<void> {
+        let lastError: unknown;
+        for (let round = 0; round < SETTLE_ROUNDS; round++) {
+            const probe = read.probe(this.probes++);
+            try {
+                if (probe.answers(await this.transceive(probe.data, timeoutMs))) {
+                    this.answerOwed = false;
+                    return;
+                }
+            } catch (error) {
+                // Bytes that do not fit are the late answer itself. Silence is a failure.
+                if (!(error instanceof Ds2LinkError) || error.kind === 'timeout') throw error;
+                lastError = error;
+            }
+            await this.delay(RETRY_BACKOFF_MS);
+            await this.resync();
+        }
+        throw lastError ?? new Ds2LinkError('malformed', 'the DME kept answering earlier requests');
     }
 
     /** One WRITE attempt. Only the session can reconcile an ambiguous result by reading flash. */

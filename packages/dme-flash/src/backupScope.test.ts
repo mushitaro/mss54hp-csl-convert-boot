@@ -11,7 +11,8 @@ import {
     planFullBackup, planCautiousBackup, buildReadPayload, summariseContent,
     READ_CHUNK_MAX, MEASURED_MS_PER_BYTE_9600,
 } from './backupPlan';
-import { Segment, resolveFlashAddress, windowsForSegment } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { resolveFlashAddress, windowsForSegment } from './regionMap';
 import { IMAGE_WINDOWS } from './imageLayout';
 
 describe('read-only by construction', () => {

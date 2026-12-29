@@ -19,7 +19,7 @@ import { PracticeDme, practiceEcuImage } from './practiceEcu';
 import { withSimulatedEcu } from './writeLock';
 import { IMAGE_WINDOWS } from './imageLayout';
 import { planWholeDmeRead } from './fullSpaceRead';
-import { buildDs2Frame, parseDs2Frame, DME_DS2_ADDRESS } from './ds2';
+import { buildDs2Frame, parseDs2Frame, DME_DS2_ADDRESS } from './ported/ds2-tool/ds2';
 import type { ByteTransport } from './transport';
 
 vi.setConfig({ testTimeout: 120_000 });

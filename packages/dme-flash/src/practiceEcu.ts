@@ -19,18 +19,19 @@
  */
 import { MockDme } from './mockDme';
 import { Command } from './telegrams';
-import { Segment } from './regionMap';
-import { DME_DS2_ADDRESS, Ds2Status, buildDs2Frame, parseDs2Frame } from './ds2';
+import { Segment } from './ported/ds2-tool/programming';
+import { DME_DS2_ADDRESS, Ds2Status, buildDs2Frame, parseDs2Frame } from './ported/ds2-tool/ds2';
 import { FULL_IMAGE_LENGTH, type Processor } from './imageLayout';
 import { SA0_LENGTH, SA0_IMAGE_OFFSET, correctBootloaderCrc } from './bootloaderImage';
-import { FREE_IDENTIFIERS, ServiceBlock } from './fastEntry';
+import { FREE_IDENTIFIERS } from './fastEntry';
+import { ServiceBlock } from './ported/ds2-tool/serviceBlock';
 import {
     MAGIC_OFFSET, BOOTLOADER_IMAGE_OFFSET, STAGED_MAGIC, carriesNoBootloaderImage, stagedImageCrcValid,
     STAGED_SECTOR_LENGTH, PROBE_PROGRESS_OFFSET, PROBE_PASSES, FORBIDDEN_FIRST_BYTE,
 } from './blLoader';
 import {
     CALIBRATION_PAIR_LENGTH, CALIBRATION_HALF_LENGTH, CHECKSUM_OFFSET_IN_HALF, HALF_BASE, correctChecksums,
-} from './calibrationImage';
+} from './ported/ds2-tool/calibrationChecksum';
 import type { ByteTransport } from './transport';
 import { inspectProgrammingCounter } from './programmingState';
 

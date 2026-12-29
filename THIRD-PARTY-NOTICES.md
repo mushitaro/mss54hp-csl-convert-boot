@@ -9,7 +9,8 @@ judgement calls that were made deliberately, and they are written down so they a
 inherited by accident.
 
 The code in this repository is MIT (`LICENSE`, Copyright (c) 2026 TSUNAGI). That licence
-covers the code. It does not cover, and cannot relicense, anything in §2.
+covers the code, except what is ported from karter16's MSS54 DS2 Tool (§4). It does not cover,
+and cannot relicense, anything in §2.
 
 ---
 
@@ -130,6 +131,11 @@ of one beyond what a fact needs, is committed.
 
 ## 4. Other projects this one learned from
 
+- **MSS54 DS2 Tool** (karter16, https://github.com/karter16/MSS54-DS2-Tool-Public) - the DS2 frame,
+  the login key, the names of the memory and programming segments, the layout of the Free Identifiers
+  sector and the calibration checksums are ports of it. They are in one folder, `packages/dme-flash/src/ported/ds2-tool`,
+  and are **not covered by the MIT licence**: to use them in a project of your own, ask karter16. Its
+  `README.md` also lists the files outside it that follow the tool in part.
 - **CSL 0401 disassembly notes** (karter16) - the CPU32 disassembly the flash-window and
   command-table work is checked against.
 - **MSS54HP CSL CONVERT /// TUNER** (TSUNAGI, MIT) - the DS2 flash implementation proven

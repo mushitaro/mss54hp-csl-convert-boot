@@ -7,7 +7,7 @@
  * the set of DS2 baud rates (9600 / 38400 / 125000), not credentials. The actual unlock is a
  * seed/key on cmd 0x90.
  *
- * The algorithm is a direct port of the reference tuner's `Mss54SeedKeyCalculator`, which is
+ * The algorithm is a direct port of `Mss54SeedKeyCalculator` in karter16's MSS54 DS2 Tool, which is
  * proven against a real DME:
  *
  *   request : command 0x90, payload "BMW" + accessLevel      (42 4D 57 <level>)

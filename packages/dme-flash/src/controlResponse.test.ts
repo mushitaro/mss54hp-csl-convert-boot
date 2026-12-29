@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Ds2Session } from './session';
 import { withSimulatedEcu } from './writeLock';
-import { buildDs2Frame, DME_DS2_ADDRESS } from './ds2';
+import { buildDs2Frame, DME_DS2_ADDRESS } from './ported/ds2-tool/ds2';
 
 describe('programming-control reply validation', () => {
     it.each([1, 8, 12, 13, 14, 15, 255])('intermediate Finish allows only success/data-incomplete, verify=%i', async verify => {

@@ -24,7 +24,8 @@
  */
 import { parseAustauschDatei, verifyDeclaredChecksum, type AustauschFile, type HexSection } from './paband';
 import { assembleProgramImage, type ProgramSource } from './programVariant';
-import { calibrationPairFrom, CALIBRATION_PAIR_LENGTH, HALF_BASE, analyseChecksums } from './calibrationImage';
+import { calibrationPairFrom } from './calibrationImage';
+import { CALIBRATION_PAIR_LENGTH, HALF_BASE, analyseChecksums } from './ported/ds2-tool/calibrationChecksum';
 import {
     IMAGE_WINDOWS, windowFor,
 } from './imageLayout';

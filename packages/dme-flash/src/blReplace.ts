@@ -42,7 +42,7 @@ import {
 } from './blLoader';
 import { SA0_LENGTH, verifyBootloaderCrc } from './bootloaderImage';
 import { eraseNibbleAllowed, writeNibbleAllowed, nibbleOf, BOOTLOADER_NIBBLES } from './telegrams';
-import { DEFAULT_ACCESS_LEVEL } from './seedKey';
+import { DEFAULT_ACCESS_LEVEL } from './ported/ds2-tool/seedKey';
 
 export type BlStepKind =
     | 'login' | 'read-before' | 'erase-calibration' | 'write-staged' | 'verify-staged'

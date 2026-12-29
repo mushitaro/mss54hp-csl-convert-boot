@@ -7,10 +7,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseAustauschDatei } from './paband';
+import { calibrationPairFrom, halfOf } from './calibrationImage';
 import {
-    calibrationPairFrom, analyseChecksums, correctChecksums, checksumOffsetOf, halfOf,
-    CALIBRATION_PAIR_LENGTH, HALF_BASE,
-} from './calibrationImage';
+    analyseChecksums, correctChecksums, checksumOffsetOf, CALIBRATION_PAIR_LENGTH, HALF_BASE,
+} from './ported/ds2-tool/calibrationChecksum';
 
 const SP_DATEN_MSS54 = process.env.SP_DATEN_MSS54
     ?? String.raw`C:\Users\kazuh\E46M3SMG2_TuningTool\E46_v74\data\MSS54`;

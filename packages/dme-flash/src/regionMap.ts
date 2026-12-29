@@ -19,18 +19,6 @@ import {
     REGION_TABLE, FIRMWARE_BLOCK_CAP, type RegionTableEntry,
 } from './regionTable.generated';
 
-/** DS2 programming control bytes. Names and values match the reference implementation's
- *  `Ds2ProgrammingControl`, and every one of them appears as an `id` in the region table. */
-export const Segment = {
-    /** Linear read segment - `Mss54HpDataTuneLayout.readSegment`. Non-destructive. */
-    Read: 0x00,
-    Write: 0x02,
-    Erase: 0x06,
-    Recycling: 0x0e,
-    Finish: 0x0f,
-} as const;
-export type SegmentId = (typeof Segment)[keyof typeof Segment];
-
 /**
  * Largest byte count a single write telegram may carry.
  *

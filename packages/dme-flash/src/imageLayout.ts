@@ -13,7 +13,8 @@
  * The ECU's own acceptance rules are a separate question and live in regionMap.ts. This module
  * says where bytes ARE; that one says what the bootloader will TAKE.
  */
-import { Segment, resolveFlashAddress } from './regionMap';
+import { Segment } from './ported/ds2-tool/programming';
+import { resolveFlashAddress } from './regionMap';
 
 export type Processor = 'master' | 'slave';
 export type WindowKind = 'program' | 'calibration';

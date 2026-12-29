@@ -47,7 +47,7 @@ npm run gen:region-table   # 実イメージから region_table を再生成
 | **ニブル→物理アドレスの確定** | ✅ ファームから復元、独立 3 系統で一致 |
 | **フラッシュ品種の確定** | ✅ AM29F400。YulCmr の BDM ツールが autoselect で電気的に読んだ値 |
 | **BL 置換の機構の確定** | ✅ 引き金はリセットハンドラ。コミット点はマジック書込 |
-| DS2 フレーミング / テレグラム / seed-key | ✅ `ds2.ts` `telegrams.ts` `seedKey.ts` — BMW SGBD 実バイト列で固定 |
+| DS2 フレーミング / テレグラム / seed-key | ✅ `ported/ds2-tool/ds2.ts` `telegrams.ts` `ported/ds2-tool/seedKey.ts` — BMW SGBD 実バイト列で固定 |
 | **SA0/SA1/SA2 を含む全域読み出し** | ✅ `fullSpaceRead.ts` — seg `0x05`/`0x0C`、実イメージで再構成検証済み |
 | staged ローダの組立と検証 | ✅ `blLoader.ts` `blReplace.ts` — 計画のみ。送信はしない |
 | **書込の施錠** | ✅ `writeLock.ts` |
@@ -310,9 +310,14 @@ packages/dme-flash/src/
   flashSequence.ts           書込シーケンスの計画と検証 (dry-run。送信はしない)
   --- ブートローダ置換 (M0) ---
   writeLock.ts               HARDWARE_WRITE_ENABLED=false — 破壊的テレグラムを例外で止める唯一の門
-  ds2.ts                     DS2 フレーミング [0x12][len][data][xor]
   telegrams.ts               各コマンドのバイト列 + ニブル二重ガード (消去/書込で別リスト)
-  seedKey.ts                 cmd 0x90 の seed/key (cmd 0x91 はボーレートであってログインではない)
+  ported/ds2-tool/           karter16 の MSS54 DS2 Tool から移植した部分 (MIT の対象外。README.md を読む)
+    ds2.ts                   DS2 フレーミング [0x12][len][data][xor]
+    seedKey.ts               cmd 0x90 の seed/key (cmd 0x91 はボーレートであってログインではない)
+    programming.ts           セグメントの名前・書込応答の照合・ENCODING CHECKSUM
+    serviceBlock.ts          Free Identifiers セクタの配置
+    calibrationChecksum.ts   パラメータの CRC の場所と範囲
+  echoMismatch.ts            エコー不一致の切り分け
   fullSpaceRead.ts           seg 0x05/0x0C で SA0/SA1/SA2 を含む全 512 KiB を読む
   bootloaderImage.ts         SA0 抽出・CRC-16/ARC・M3<->CSL パッチ・純正ダンプとの照合
   blLoader.ts                staged パラメータセクタの組立 (マジックは必ず最後尾)

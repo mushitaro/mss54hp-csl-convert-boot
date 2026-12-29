@@ -12,7 +12,8 @@
 import { withSimulatedEcu } from './writeLock';
 import { describe, it, expect } from 'vitest';
 import { Ds2Link, Ds2LinkError, EchoMismatchError, type ByteTransport } from './transport';
-import { buildDs2Frame, classifyEchoMismatch, DME_DS2_ADDRESS, Ds2Status } from './ds2';
+import { buildDs2Frame, DME_DS2_ADDRESS, Ds2Status } from './ported/ds2-tool/ds2';
+import { classifyEchoMismatch } from './echoMismatch';
 
 /** A well-formed ACK frame with no payload beyond the status byte. */
 function ack(): Uint8Array {

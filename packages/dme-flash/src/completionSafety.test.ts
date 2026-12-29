@@ -10,7 +10,7 @@ import { buildStagedSector, MAGIC_OFFSET, STAGED_IMAGE_CRC_OFFSET } from './blLo
 import { patchToCsl } from './bootloaderImage';
 import { assemble } from './emulator/asm68k';
 import { withSimulatedEcu } from './writeLock';
-import { buildDs2Frame, DME_DS2_ADDRESS, parseDs2Frame } from './ds2';
+import { buildDs2Frame, DME_DS2_ADDRESS, parseDs2Frame } from './ported/ds2-tool/ds2';
 import type { ByteTransport } from './transport';
 
 function rig() {
