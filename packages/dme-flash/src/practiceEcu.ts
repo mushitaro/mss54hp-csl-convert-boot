@@ -31,7 +31,6 @@ import {
 import {
     CALIBRATION_PAIR_LENGTH, CALIBRATION_HALF_LENGTH, CHECKSUM_OFFSET_IN_HALF, HALF_BASE, correctChecksums,
 } from './calibrationImage';
-import { simulatedCable } from './simulatedCable';
 import type { ByteTransport } from './transport';
 import { inspectProgrammingCounter } from './programmingState';
 
@@ -176,21 +175,22 @@ export function practiceTransport(image: Uint8Array): { transport: ByteTransport
         master: image.slice(0, 0x80000),
         slave: image.slice(0x80000),
     });
+    const inner = dme.transport();
     let sinceLastPause = 0;
-    // The pause goes on write, not read: a DS2 exchange is one write and several reads, so this
-    // is once per exchange. Pausing per read would triple it and make the bar's shape wrong.
-    const inner = dme.transport(async () => {
-        if (++sinceLastPause < PRACTICE_BATCH_SIZE) return;
-        sinceLastPause = 0;
-        await new Promise((resolve) => setTimeout(resolve, PRACTICE_BATCH_MS));
-    });
 
     const transport: ByteTransport = {
         // The declaration the hardware gate reads. Only a transport with no ECU behind it sets it,
         // and this is the only place in the package that does.
         simulated: true,
-        write: async (bytes) => { await inner.write(bytes); },
-        cable: inner.cable,
+        // The pause goes on write, not read: a DS2 exchange is one write and several reads, so this
+        // is once per exchange. Pausing per read would triple it and make the bar's shape wrong.
+        write: async (bytes) => {
+            if (++sinceLastPause >= PRACTICE_BATCH_SIZE) {
+                sinceLastPause = 0;
+                await new Promise((resolve) => setTimeout(resolve, PRACTICE_BATCH_MS));
+            }
+            await inner.write(bytes);
+        },
         read: async (count, timeoutMs) => inner.read(count, timeoutMs),
         drain: async () => { await inner.drain?.(); },
         // No setBaudRate, and that is accurate rather than lazy: nothing about a simulator makes
@@ -504,31 +504,29 @@ export function practiceProgrammingTransport(
 ): { transport: ByteTransport; dme: PracticeDme } {
     const batchMs = options.batchMs ?? PRACTICE_BATCH_MS;
     const dme = new PracticeDme(image);
-    const buffer: number[] = [];
+    let buffer: number[] = [];
     let sinceLastPause = 0;
-    const write = async (bytes: Uint8Array): Promise<void> => {
-        if (batchMs > 0 && ++sinceLastPause >= PRACTICE_BATCH_SIZE) {
-            sinceLastPause = 0;
-            await new Promise((resolve) => setTimeout(resolve, batchMs));
-        }
-        buffer.push(...bytes); // the K-line echo
-        const parsed = parseDs2Frame(bytes);
-        if (!parsed.ok || !parsed.data) return;
-        if (dme.silent) return;
-        buffer.push(...buildDs2Frame(DME_DS2_ADDRESS, dme.respond(parsed.data)));
-    };
 
     const transport: ByteTransport = {
         simulated: true,
-        write,
-        cable: simulatedCable(write, buffer),
+        write: async (bytes) => {
+            if (batchMs > 0 && ++sinceLastPause >= PRACTICE_BATCH_SIZE) {
+                sinceLastPause = 0;
+                await new Promise((resolve) => setTimeout(resolve, batchMs));
+            }
+            buffer.push(...bytes); // the K-line echo
+            const parsed = parseDs2Frame(bytes);
+            if (!parsed.ok || !parsed.data) return;
+            if (dme.silent) return;
+            buffer.push(...buildDs2Frame(DME_DS2_ADDRESS, dme.respond(parsed.data)));
+        },
         read: async (count) => {
             if (buffer.length < count) {
                 throw new Error(`practice DME has ${buffer.length} bytes buffered, ${count} requested`);
             }
             return Uint8Array.from(buffer.splice(0, count));
         },
-        drain: async () => { buffer.length = 0; },
+        drain: async () => { buffer = []; },
     };
     return { transport, dme };
 }

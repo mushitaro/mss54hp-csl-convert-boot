@@ -2,19 +2,17 @@
  * A fake FTDI cable, so the real transport can be driven without one.
  *
  * This simulates the **device**, not the transport. `WebUsbFtdiTransport` is the class under test
- * in every case that uses this: it runs Mate's real cable, with its control transfers, its packet-header
- * stripping and its read loop, against something that behaves like an FT232R rather than against a stub
+ * in every case that uses this: it does its own control transfers, its own packet-header stripping
+ * and its own read loop, against something that behaves like an FT232R rather than against a stub
  * of itself. A mock transport would prove the app compiles; this proves the link works.
  *
  * The module header of `webUsbFtdiTransport.ts` has said "lets a fake device drive it in tests"
  * since it was written. This is that fake, and the first bug it found was a dead read loop that
  * one line fault produced and nothing ever restarted.
  */
-import type { UsbDeviceLike } from './webUsbFtdiTransport';
-
-type UsbControlSetup = Parameters<UsbDeviceLike['controlTransferOut']>[0];
-type UsbInResult = Awaited<ReturnType<UsbDeviceLike['transferIn']>>;
-type UsbOutResult = Awaited<ReturnType<UsbDeviceLike['transferOut']>>;
+import type {
+    UsbDeviceLike, UsbControlSetup, UsbInResult, UsbConfigurationLike,
+} from './webUsbFtdiTransport';
 
 /** One bulk IN transfer's worth of bytes, or a fault instead of them. */
 type Pending =
@@ -100,7 +98,7 @@ export class FakeFtdiDevice implements UsbDeviceLike {
 
     // --- UsbDeviceLike -----------------------------------------------------------------------
 
-    get configuration(): UsbDeviceLike['configuration'] {
+    get configuration(): UsbConfigurationLike | null {
         return {
             interfaces: [{
                 interfaceNumber: 0,
@@ -121,15 +119,15 @@ export class FakeFtdiDevice implements UsbDeviceLike {
     async releaseInterface(): Promise<void> { this.interfaceClaimed = null; }
     async clearHalt(): Promise<void> { this.halted++; }
 
-    async controlTransferOut(setup: UsbControlSetup): Promise<UsbOutResult> {
+    async controlTransferOut(setup: UsbControlSetup): Promise<{ status?: string }> {
         this.controls.push({ request: setup.request, value: setup.value, index: setup.index });
         // SIO_RESET with purge (value 2) empties whatever is queued, exactly as the chip does.
         if (setup.request === 0x00 && setup.value === 2) this.queue.length = 0;
         return { status: 'ok' };
     }
 
-    async transferOut(_endpoint: number, data: ArrayBufferView | ArrayBufferLike): Promise<UsbOutResult> {
-        for (const b of data as Uint8Array) this.written.push(b);
+    async transferOut(_endpoint: number, data: Uint8Array): Promise<{ status?: string }> {
+        for (const b of data) this.written.push(b);
         return { status: 'ok' };
     }
 
