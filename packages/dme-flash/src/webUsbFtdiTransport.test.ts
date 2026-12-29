@@ -71,7 +71,7 @@ describe('reading', () => {
 
     it('times out with a count, not silently', async () => {
         const { transport } = await opened();
-        await expect(transport.read(4, 60)).rejects.toThrow(/timed out after 60 ms with 0 of 4/);
+        await expect(transport.read(4, 60)).rejects.toThrow(/timed out after 60 ms with 0 of 4/i);
         await transport.close();
     });
 });
@@ -189,6 +189,17 @@ describe('a line fault, and getting back from it', () => {
         const got = await transport.read(4, 2000);
         // Two readers would each take some of these and neither would see all four in order.
         expect(Array.from(got)).toEqual([0x11, 0x22, 0x33, 0x44]);
+        await transport.close();
+    });
+});
+
+describe('a cable that was pulled out', () => {
+    it('says so, and a repair does not pretend to have worked', async () => {
+        const { transport } = await opened();
+        transport.markDeviceGone();
+        await expect(transport.read(1, 5000)).rejects.toMatchObject({ name: 'NetworkError' });
+        await expect(transport.recoverRead()).rejects.toThrow(/unplug and replug/);
+        expect(transport.hasReadError()).toBe(true);
         await transport.close();
     });
 });

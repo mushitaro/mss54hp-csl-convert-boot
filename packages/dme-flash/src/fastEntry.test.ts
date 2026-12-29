@@ -17,7 +17,8 @@ import {
     type Span, type VerifiedBackup,
 } from './fastEntry';
 import { HARDWARE_WRITE_ENABLED, WriteLockedError } from './writeLock';
-import { assertDivisorTable } from './webUsbFtdiTransport';
+import { FakeFtdiDevice } from './fakeUsbDevice';
+import { FTDI_BAUD_RATES, WebUsbFtdiTransport } from './webUsbFtdiTransport';
 import { eraseNibbleAllowed, ERASE_ALLOWED_NIBBLES } from './telegrams';
 import { isProtectedImageOffset } from './imageLayout';
 
@@ -422,9 +423,18 @@ describe('splitting a span into telegrams', () => {
     });
 });
 
-describe('the FTDI divisor table', () => {
-    it('recomputes to the audited constants, at module load and again here', () => {
-        expect(() => assertDivisorTable()).not.toThrow();
+describe('the FTDI divisors', () => {
+    it('are the audited ones for every rate this tool may ask for', async () => {
+        // A wrong divisor is a garbled write to an ECU, not a slow link. The first two are in FTDI's
+        // AN232B-05; 125000 is 3 MHz / 24. None has a remainder, so none has a baud error.
+        const device = new FakeFtdiDevice();
+        const transport = new WebUsbFtdiTransport(device);
+        await transport.open();
+        device.controls.length = 0;
+        for (const rate of FTDI_BAUD_RATES) await transport.setBaudRate(rate);
+        await transport.close();
+        expect(device.controls.filter((c) => c.request === 0x03).map((c) => [c.value, c.index]))
+            .toEqual([[0x4138, 0], [0xc04e, 0], [0x0018, 0]]);
     });
 
     it('encodes 125000 exactly, which is the rate all of this exists to reach', () => {

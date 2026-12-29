@@ -34,6 +34,10 @@ DS2 で書ける SA3 にローダを仕込み、マジック値と電源再投�
 
 - **実車に送るものを増やさない。**ブートローダ書き換えは戻せない。経路を足すときは
   `packages/dme-flash` のテストとエミュレータで先に通す。
+- **`packages/mate`（ケーブルの接続）は `mushitaro/mate-tsunagi` の写し。**ここで編集しない。向こうを直して
+  `node scripts/verify-mate-sync.mjs --update <clone>`（照合は `npm test` の中）。この道具だけの決まり（使う速度は
+  9600・38400・125000 だけ、線の異常は届いたバイトより先に言う、`drain` と `recoverRead` は別）は
+  `packages/dme-flash/src/webUsbFtdiTransport.ts` にある。
 - `tools/icons/make_icons.mjs` が作るのは**アプリの中のマーク**。OS に渡すランチャー
   アイコンは `M ICON` ライブラリから選ぶ（`tsunagi-m-release`）。
 - 根の `tsconfig.json` はこの系で最も厳しい（`noUncheckedIndexedAccess`）。緩めない。

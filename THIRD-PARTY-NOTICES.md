@@ -24,6 +24,10 @@ covers the code. It does not cover, and cannot relicense, anything in §2.
 
 Exact versions are in `package.json` and `package-lock.json`.
 
+`packages/mate` is a copy of the sources of TSUNAGI///Mate (`mushitaro/mate-tsunagi`, MIT, same
+author): the USB cable, reached from a browser. Where each of its files comes from is in its
+`PROVENANCE.md`.
+
 ### 1.2 Build and test only (not shipped)
 
 vite, @vitejs/plugin-react, tailwindcss, @tailwindcss/vite, vitest, eslint,

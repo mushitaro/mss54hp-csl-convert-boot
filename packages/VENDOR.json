@@ -1,0 +1,23 @@
+{
+  "//": "Written by scripts/verify-mate-sync.mjs --update. Change the other repository, not the copy.",
+  "mate": {
+    "repository": "https://github.com/mushitaro/mate-tsunagi",
+    "commit": "3b12196d5d560b25a48efb10b4be56fc2a154fa1",
+    "files": {
+      "LICENSE": "5581ed4fbc7fefd4a7e1e2f302405c217a6d6d5c445592daa9e797561272baa4",
+      "PROVENANCE.md": "0b77649077ce938e6c3aa01b873ccdfb13d8f39572c879fb35320425f721b468",
+      "src/browserSerial.ts": "41268bba45ee9b1aee44771739581515fe34f2f69d5dc69256524cedd64166bb",
+      "src/browserUsb.ts": "98ca0a42e3b0147b68f329706c5a9c60337f31a17aa9ac4f46e1e80fbbff5ab8",
+      "src/chooseCable.test.ts": "ad79e6374bb66e146de208d9765c622fa1bf979606434b9ba1a67cb2e0d8a481",
+      "src/chooseCable.ts": "64f8bf2a4fe485318a9443b85f2f8b38dcee7a45bccacd0559a14d8171934b33",
+      "src/ftdiChip.ts": "40a4ed1743fa6fcece4854105b7d161b87a56051c4176127692fdbb3727b7024",
+      "src/inbox.ts": "77500033ec429dab5808a27733e1913befe6aa36ba3e42a102a630d3ce3f9279",
+      "src/index.ts": "ca2eb9d5b64484d3c4ae2a6e9bb17f0f6fa1d458eabf2aac95db2722e2b9713f",
+      "src/port.ts": "736201d93f53a9fc3460c1ef68c090d28fdc63292b25f18436aa0eac47480ecb",
+      "src/webSerialCable.test.ts": "8685e5a98f823731afdc27faa589dba1e2b8c9a6dfa1e2fa0cbd180799612455",
+      "src/webSerialCable.ts": "018056725f325af8f8507cd1f5d05db2c133f23d1a7694cd412e44a09a928143",
+      "src/webUsbFtdiCable.test.ts": "3f9f0785f8544e06d1f84e1e01d69d01b015fa89730243a1e8ed999752b29d3c",
+      "src/webUsbFtdiCable.ts": "b1bafcfbc3c41ef0493bfe9b6fda7f478c268dd76a5a5bb453619f5d485de199"
+    }
+  }
+}
